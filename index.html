@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Syllabus Saver</title>
+<meta name="claude:search" content="Landing page for Syllabus Saver, a free tool that helps college students find the cheapest legal way to get their required textbooks. A centered, animated scrolling pitch walks through the cost problem, a live demo of a syllabus turning into cheaper book options, and a waitlist signup. Bold white, black and vermilion design.">
+<meta name="description" content="Paste your syllabus. Syllabus Saver finds the cheapest legal way to get every required textbook: free open copies, library ebooks, rentals, used and student discounts.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600;700&family=Sofia+Sans+Condensed:wght@800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#120d0b);--ink:light-dark(#111,#f4efe9);--muted:light-dark(#555,#b9b0a8);--acc:#ff4a1c;--line:light-dark(#e4e1de,#2e2623);--card:light-dark(#fff,#1c1512)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 "Instrument Sans",system-ui,sans-serif;overflow-x:clip;text-align:center}
+h1,h2,.big{font-family:"Sofia Sans Condensed","Arial Narrow",sans-serif;font-weight:800;line-height:1;margin:0;letter-spacing:-.01em}
+h2{font-size:clamp(40px,7vw,80px);margin-bottom:20px}
+.wrap{max-width:1100px;margin:auto;padding:0 20px}
+.lede{font-size:clamp(18px,2.2vw,22px);color:var(--muted);max-width:36em;margin:0 auto}
+nav{position:fixed;inset:0 0 auto;display:flex;justify-content:space-between;align-items:center;padding:14px 20px;background:color-mix(in srgb,var(--bg) 85%,transparent);backdrop-filter:blur(8px);z-index:5}
+.logo{font-family:"Sofia Sans Condensed",sans-serif;font-weight:800;font-size:24px}.logo b{color:var(--acc)}
+nav a{font-weight:700;text-decoration:none;background:var(--acc);color:#fff;padding:9px 16px;border-radius:99px;font-size:15px}
+
+/* hero */
+.hero{isolation:isolate;min-height:100svh;display:flex;flex-direction:column;justify-content:center;align-items:center;padding:110px 20px 60px;position:relative;overflow:hidden}
+.hero h1{font-size:clamp(64px,13vw,168px);max-width:11ch;margin:0 auto 26px}
+.hero h1 span{display:block}
+.hero h1 .strike{position:relative;display:inline-block}
+.strike::after{content:"";position:absolute;left:-4%;right:-4%;top:50%;height:.11em;margin-top:-.055em;background:var(--acc);border-radius:6px;transform:rotate(-7deg);clip-path:inset(0 100% 0 0);animation:strike .5s 1s cubic-bezier(.8,0,.2,1) forwards}
+@keyframes strike{to{clip-path:inset(0 0 0 0)}}
+.rise{opacity:0;transform:translateY(30px);animation:rise .8s cubic-bezier(.2,.8,.2,1) forwards}
+@keyframes rise{to{opacity:1;transform:none}}
+.d1{animation-delay:.1s}.d2{animation-delay:.3s}.d3{animation-delay:1.4s}.d4{animation-delay:1.7s}
+.tags{position:absolute;inset:0;pointer-events:none;z-index:-1}
+.tags span{position:absolute;font-family:"Sofia Sans Condensed",sans-serif;font-weight:800;font-size:clamp(20px,3vw,34px);color:var(--acc);opacity:0;animation:floaty 8s ease-in-out infinite}
+.tags span s{color:var(--muted);text-decoration-thickness:3px;text-decoration-color:var(--acc)}
+@keyframes floaty{0%{opacity:0;transform:translateY(20px) rotate(var(--r))}12%,75%{opacity:.9}100%{opacity:0;transform:translateY(-50px) rotate(var(--r))}}
+
+form{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin:30px auto 0;max-width:560px}
+form>*{flex:1 1 200px}
+input,select,button{font:inherit;font-size:16px;min-height:54px;border-radius:12px;padding:0 16px;border:2px solid var(--line);background:var(--card);color:var(--ink)}
+input:focus,select:focus,button:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+button{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:700;cursor:pointer;flex:0 1 auto;transition:transform .15s}
+button:hover{transform:translateY(-2px)}
+.extra{display:flex;flex-wrap:wrap;gap:10px;width:100%;flex-basis:100%}.extra>*{flex:1 1 200px}
+.fine{font-size:14px;color:var(--muted);margin:12px 0 0}
+.thanks{display:none;background:var(--acc);color:#fff;padding:20px;border-radius:14px;font-weight:700;max-width:560px;margin:30px auto 0;font-size:18px}
+.btn{display:inline-block;background:var(--acc);color:#fff;font-weight:700;text-decoration:none;border-radius:14px;padding:16px 30px;transition:transform .15s;font-size:19px}.btn:hover{transform:translateY(-2px)}.big-btn{margin-top:30px;font-size:21px;padding:18px 38px;box-shadow:0 10px 30px color-mix(in srgb,var(--acc) 35%,transparent)}
+.embed{max-width:560px;margin:30px auto 0;background:#fff;color:#111;border-radius:16px;padding:20px 20px 8px;text-align:left}
+.cue{margin-top:44px;font-size:14px;color:var(--muted);text-decoration:none}
+.cue i{display:block;width:2px;height:36px;background:var(--acc);margin:8px auto 0;animation:cue 1.6s ease-in-out infinite;transform-origin:top}
+@keyframes cue{0%{transform:scaleY(0)}50%{transform:scaleY(1)}100%{transform:scaleY(0);transform-origin:bottom}}
+
+section{padding:110px 0}
+.reveal{opacity:0;transform:translateY(40px);transition:opacity .8s,transform .8s cubic-bezier(.2,.8,.2,1)}
+.reveal.in{opacity:1;transform:none}
+
+/* problem */
+.prob{background:#111;color:#f4efe9}
+.prob .lede{color:#c9c2bb}
+.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;margin-top:56px}
+.stat .big{font-size:clamp(84px,14vw,160px);color:var(--acc)}
+.stat p{max-width:20em;margin:10px auto 0;color:#c9c2bb}
+.src{font-size:13px;color:#9a918a;margin-top:40px}.src a{color:inherit}
+
+/* demo */
+.demo{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1.2fr);gap:24px;align-items:center;margin-top:50px;text-align:left}
+.syl{background:var(--card);border:2px solid var(--line);border-radius:18px;padding:22px;font-size:14px;line-height:1.7;position:relative;overflow:hidden}
+.syl b{display:block;font-size:15px;margin-bottom:6px}
+.syl mark{background:transparent;color:inherit;transition:background .4s}
+.syl.scan mark{background:light-dark(#ffe0d6,#4a1d10)}
+.syl::after{content:"";position:absolute;left:0;right:0;height:40px;top:-40px;background:linear-gradient(transparent,color-mix(in srgb,var(--acc) 35%,transparent),transparent)}
+.syl.scan::after{animation:scan 1.4s ease-in-out}
+@keyframes scan{to{top:100%}}
+.arrow{font-family:"Sofia Sans Condensed",sans-serif;font-weight:800;font-size:56px;color:var(--acc)}
+.res{background:var(--acc);border-radius:20px;padding:18px;color:#fff}
+.book{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;background:var(--card);color:var(--ink);border-radius:12px;padding:12px 14px;margin-bottom:8px;opacity:0;transform:translateX(30px);transition:opacity .5s,transform .5s}
+.book.in{opacity:1;transform:none}
+.book h3{margin:0;font-size:15px}.book small{color:var(--muted);font-size:13px}
+.price{text-align:right;font-weight:700;font-size:18px}.price s{color:var(--muted);font-weight:400;font-size:13px;display:block}
+.pill{display:inline-block;font-size:12px;font-weight:700;padding:1px 8px;border-radius:99px;background:light-dark(#ffe6de,#3a1a10);color:light-dark(#b32a07,#ffb39e)}
+.total{display:flex;justify-content:space-between;align-items:baseline;padding:6px 4px 0;font-weight:600}
+.total .big{font-size:54px}
+.sample{font-size:13px;color:var(--muted);margin-top:14px}
+
+/* steps */
+.steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:30px;margin-top:50px}
+.steps .big{font-size:96px;color:var(--acc)}
+.steps h3,.trust h3{margin:8px 0 6px;font-size:21px}.steps p,.trust p{margin:0 auto;color:var(--muted);max-width:22em}
+
+.trustband{background:var(--acc);color:#fff}
+.trust{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:28px;margin-top:40px}
+.trust div{background:rgba(0,0,0,.14);border-radius:16px;padding:22px}
+.trust p{color:#fff;opacity:.92}
+
+.faq{max-width:760px;margin:40px auto 0;text-align:left}
+details{border-bottom:1px solid var(--line);padding:18px 0}
+summary{font-weight:700;cursor:pointer;font-size:19px}
+details p{color:var(--muted);margin:10px 0 0}
+
+.final{background:#111;color:#f4efe9}
+.final .lede{color:#c9c2bb}
+.final input,.final select{background:#1e1a18;border-color:#3a322e;color:#f4efe9}
+.final .fine{color:#9a918a}
+footer{padding:28px 0;font-size:14px;color:var(--muted)}
+
+@media(max-width:860px){.demo{grid-template-columns:minmax(0,1fr)}.arrow{transform:rotate(90deg);text-align:center}.steps{grid-template-columns:minmax(0,1fr)}.trust{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.stats,.trust{grid-template-columns:minmax(0,1fr)}.tags{display:none}}
+@media(prefers-reduced-motion:reduce){*,*::after{animation:none!important;transition:none!important}.rise,.reveal,.book{opacity:1;transform:none}.strike::after{clip-path:none}.tags span{opacity:.6}html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<nav><div class="logo">Syllabus<b>Saver</b></div><a href="#final">Get early access</a></nav>
+
+<header class="hero">
+  <div class="tags" aria-hidden="true">
+    <span style="left:5%;top:20%;--r:-8deg;animation-delay:-1s"><s>$249</s> $38</span>
+    <span style="right:6%;top:24%;--r:7deg;animation-delay:-3.5s"><s>$180</s> Free</span>
+    <span style="left:8%;bottom:18%;--r:5deg;animation-delay:-6s"><s>$215</s> $0</span>
+    <span style="right:8%;bottom:22%;--r:-6deg;animation-delay:-2.2s"><s>$89</s> $22</span>
+    <span style="left:22%;top:12%;--r:4deg;animation-delay:-4.8s"><s>$132</s> $19</span>
+    <span style="right:20%;bottom:9%;--r:-4deg;animation-delay:-7s"><s>$96</s> Free</span>
+  </div>
+  <h1><span class="rise d1">Stop</span><span class="rise d2"><span class="strike">overpaying</span></span><span class="rise d2">for textbooks.</span></h1>
+  <p class="lede rise d3">Paste your syllabus. We find the cheapest <strong>legal</strong> way to get every book on it, from free open copies to rentals, used and student discounts.</p>
+  <a class="btn big-btn rise d4" href="https://tally.so/r/yXyKaX" data-tally-open="yXyKaX" data-tally-layout="modal" data-tally-width="460" data-tally-auto-close="2500">Get early access, free</a>
+  <p class="fine rise d4">Free for students. Launching before spring classes.</p>
+  <a class="cue rise d4" href="#problem">See how much you'd save<i></i></a>
+</header>
+
+<section class="prob" id="problem"><div class="wrap">
+  <h2 class="reveal">Textbooks are a tax on being a student.</h2>
+  <p class="lede reveal">The cheapest copy of your book usually exists. It's just buried across a dozen sites, libraries and editions.</p>
+  <div class="stats">
+    <div class="stat reveal"><div class="big" data-count="338" data-pre="$">$0</div><p>the average student spent on required course materials this school year</p></div>
+    <div class="stat reveal"><div class="big">1 in 4</div><p>students skipped getting at least one required course material</p></div>
+  </div>
+  <p class="src reveal">Source: <a href="https://www.nacs.org/nacs-student-watch-report-course-materials-spending-at-historic-lows-students-want-more-support-for-ai-high-satisfaction-for-access-programs">NACS Student Watch, 2025-26</a></p>
+</div></section>
+
+<section id="demo"><div class="wrap">
+  <h2 class="reveal">One paste. Every book. Cheapest first.</h2>
+  <p class="lede reveal">Watch a real-looking syllabus turn into a shopping list that costs a fraction of the bookstore price.</p>
+  <div class="demo">
+    <div class="syl reveal" id="syl">
+      <b>BIO 101 / ECON 110 / MATH 140 / ENG 120 syllabi</b>
+      Required texts: <mark>Campbell Biology, 12th edition</mark>. Readings each week from <mark>Principles of Economics</mark>. Problem sets from <mark>Calculus: Early Transcendentals</mark>, 9th ed. Essays assigned from <mark>The Norton Reader</mark>. Bring the book to every lab section.
+    </div>
+    <div class="arrow reveal" aria-hidden="true">→</div>
+    <div class="res reveal">
+      <div id="books"></div>
+      <div class="total"><span>You save</span><span class="big" id="saved">$0</span></div>
+    </div>
+  </div>
+  <p class="sample">Example result for illustration. Real prices change daily.</p>
+</div></section>
+
+<section style="padding-top:40px"><div class="wrap">
+  <h2 class="reveal">Three steps. Two minutes.</h2>
+  <div class="steps">
+    <div class="reveal"><div class="big">1</div><h3>Paste your syllabus</h3><p>Copy it in, or just list your classes. No account needed to try it.</p></div>
+    <div class="reveal"><div class="big">2</div><h3>We find every book</h3><p>We pull out each required title and make sure it's the right edition.</p></div>
+    <div class="reveal"><div class="big">3</div><h3>Grab the cheapest</h3><p>Free, rent, used and new, side by side, with a link to each.</p></div>
+  </div>
+</div></section>
+
+<section class="trustband"><div class="wrap">
+  <h2 class="reveal">No catch. Here's how it works.</h2>
+  <div class="trust">
+    <div class="reveal"><h3>Only legal sources</h3><p>Open textbooks, libraries and real stores. No sketchy PDFs.</p></div>
+    <div class="reveal"><h3>Free for students</h3><p>No subscription and no paywall, ever.</p></div>
+    <div class="reveal"><h3>How we earn</h3><p>Some stores pay us a small referral fee. Your price is the same.</p></div>
+    <div class="reveal"><h3>Your email stays yours</h3><p>We only use it to tell you about Syllabus Saver.</p></div>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <h2 class="reveal">Questions</h2>
+  <div class="faq">
+    <details><summary>Is it really free?</summary><p>Yes. Some stores pay us a small referral fee when you buy through our links. Your price is the same either way.</p></details>
+    <details><summary>What if my class needs an access code?</summary><p>We'll flag it, tell you whether you actually need the bundled book, and show the cheapest legitimate way to get the code.</p></details>
+    <details><summary>Which schools does it work for?</summary><p>Any college in the US to start. If your syllabus lists the books, we can search for them.</p></details>
+    <details><summary>When does it launch?</summary><p>Before spring classes start. Join the waitlist and you'll be first to try it.</p></details>
+  </div>
+</div></section>
+
+<section class="final" id="final"><div class="wrap">
+  <h2 class="reveal">Spring books are coming.<br>Don't pay full price.</h2>
+  <p class="lede reveal">Join the waitlist and be first to try Syllabus Saver.</p>
+  <div class="embed"><iframe data-tally-src="https://tally.so/embed/yXyKaX?alignLeft=1&hideTitle=1&transparentBackground=1&dynamicHeight=1" loading="lazy" width="100%" height="320" frameborder="0" marginheight="0" marginwidth="0" title="Syllabus Saver waitlist"></iframe></div>
+  <noscript><a class="btn" href="https://tally.so/r/yXyKaX">Join the waitlist</a></noscript>
+  <p class="fine">We never sell your email.</p>
+</div></section>
+
+<footer><div class="wrap">© 2026 Syllabus Saver. Not affiliated with any college or publisher.</div></footer>
+
+<script>
+{
+  const $=id=>document.getElementById(id);
+  const reduce=matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const books=[
+    {t:"Campbell Biology, 12th ed.",how:"Rent",now:38,was:249},
+    {t:"Principles of Economics",how:"Free open textbook",now:0,was:180,free:true},
+    {t:"Calculus: Early Transcendentals",how:"Library ebook",now:0,was:215,free:true},
+    {t:"The Norton Reader",how:"Buy used",now:22,was:89}
+  ];
+  $("books").innerHTML=books.map(b=>`<div class="book"><div><h3>${b.t}</h3><small>${b.free?'<span class="pill">Free</span> ':''}${b.how}</small></div><div class="price"><s>$${b.was}</s>$${b.now}</div></div>`).join('');
+  const total=books.reduce((s,b)=>s+b.was-b.now,0);
+
+  const count=(el,to,pre,ms)=>{
+    if(reduce){el.textContent=pre+to;return}
+    const t0=performance.now();
+    const tick=t=>{const p=Math.min(1,(t-t0)/ms),e=1-(1-p)**3;el.textContent=pre+Math.round(to*e);if(p<1)requestAnimationFrame(tick)};
+    requestAnimationFrame(tick);
+  };
+
+  let demoDone=false;
+  const runDemo=()=>{
+    if(demoDone)return;demoDone=true;
+    $("syl").classList.add("scan");
+    document.querySelectorAll(".book").forEach((b,i)=>setTimeout(()=>b.classList.add("in"),reduce?0:1300+i*350));
+    setTimeout(()=>count($("saved"),total,"$",1200),reduce?0:1300+books.length*350);
+  };
+
+  const io=new IntersectionObserver(es=>es.forEach(e=>{
+    if(!e.isIntersecting)return;
+    e.target.classList.add("in");
+    const c=e.target.querySelector("[data-count]");
+    if(c)count(c,+c.dataset.count,c.dataset.pre||"",1400);
+    if(e.target.id==="syl")runDemo();
+    io.unobserve(e.target);
+  }),{threshold:.3});
+  document.querySelectorAll(".reveal").forEach(el=>io.observe(el));
+  setTimeout(()=>document.querySelectorAll("iframe[data-tally-src]:not([src])").forEach(f=>f.src=f.dataset.tallySrc),4000);
+
+}
+</script>
+<script async src="https://tally.so/widgets/embed.js" onload="Tally.loadEmbeds()"></script>
+</body>
+</html>
