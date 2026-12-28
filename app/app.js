@@ -179,7 +179,7 @@
       : b.best ? `<div class="best"><b>Best pick</b><span class="what">${b.best.price > 0 ? esc(b.best.k) + " · " : ""}${esc(b.best.v)}</span><span class="price">${b.best.price === 0 ? "Free" : money(b.best.price)}</span></div>`
       : `<div class="found"><div class="fhead"><span class="tick">✓</span><b>We found this book</b></div><ul class="facts">${[
           b.isbn ? `${b.guessed ? "Best-match" : "Exact"} edition, ISBN ${esc(b.isbn)}` : "Matched by title. Add the ISBN for an exact match",
-          `Sold at ${(b.more || []).length} stores we trust`,
+          `Ready to compare at ${(b.more || []).length} trusted stores`,
           reserve(b) ? "On reserve at your campus library" : "",
           b.hidden ? `${b.hidden} more ${b.hidden === 1 ? "option" : "options"} under "Either"` : ""
         ].filter(Boolean).map(f => `<li>${f}</li>`).join("")}</ul></div>`;
@@ -220,7 +220,7 @@
     let total = 0, unknown = false;
     req.forEach(b => { if (b.best && typeof b.best.price === "number") total += b.best.price; else unknown = true; });
     const anyPrice = books.some(b => b.best);
-    $("lowLabel").textContent = anyPrice ? "lowest prices we found" : "stores checked per book";
+    $("lowLabel").textContent = anyPrice ? "lowest prices we found" : "stores to compare per book";
     if (anyPrice || !books.every(b => b.done)) countUp($("lowTotal"), total, n => "$" + Math.round(n) + (unknown && books.every(b => b.done) ? "+" : ""));
     else countUp($("lowTotal"), Math.max(0, ...books.map(b => (b.more || []).length)), n => Math.round(n));
   }
