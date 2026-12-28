@@ -118,14 +118,14 @@
       if (s.saleability === "FREE" || a.accessViewStatus === "FULL_PUBLIC_DOMAIN") opts.push({ kind: "free", k: "Free ebook", v: "Read free on Google Books", price: 0, url: a.webReaderLink || i.volumeInfo.previewLink, exact: true });
     });
     if (old && old.ebook_access === "public") opts.push({ kind: "free", k: "Free ebook", v: "Read free on Open Library", price: 0, url: `https://openlibrary.org${old.key}`, exact: true });
-    if (old && old.ebook_access === "borrowable") opts.push({ kind: "free", k: "Borrow free", v: "Borrow the ebook on Open Library", price: 0, url: `https://openlibrary.org${old.key}`, exact: true });
+    if (old && old.ebook_access === "borrowable") opts.push({ kind: "borrow", k: "Borrow the ebook", v: "Open Library", price: 0, sub: "free, for 2 weeks", url: `https://openlibrary.org${old.key}` });
 
     // 2. Library
-    opts.push({ kind: "library", k: "Borrow", v: "From a library near you", price: 0, sub: "if it's on the shelf", url: links.library(b) });
+    opts.push({ kind: "library", k: "Borrow the print copy", v: "A library near you", price: 0, sub: "free, if it's on the shelf", url: links.library(b) });
 
     // 3. Live prices: rent, used, new, ebook
     const KIND = { rent: "Rent", used: "Buy used", new: "Buy new", ebook: "Ebook" };
-    live.forEach(o => opts.push({ kind: o.kind, k: KIND[o.kind] || o.label, v: `${o.store}${o.label && !/^(used|new|ebook)$/i.test(o.label) ? " · " + o.label.replace(/^(Used|New),?\s*/i, "") : ""}`, price: o.total, sub: o.shipping ? "with shipping" : o.kind === "ebook" ? "instant" : "free shipping", url: o.url }));
+    live.forEach(o => /rental/i.test(o.label || "") && o.kind === "ebook" ? opts.push({ kind: "ebook", k: "Rent the ebook", v: `${o.store} · ${(o.label.match(/\d+\s*days/i) || ["limited time"])[0]}`, price: o.total, sub: "instant", url: o.url }) : opts.push({ kind: o.kind, k: KIND[o.kind] || o.label, v: `${o.store}${o.label && !/^(used|new|ebook)$/i.test(o.label) ? " · " + o.label.replace(/^(Used|New),?\s*/i, "") : ""}`, price: o.total, sub: o.shipping ? "with shipping" : o.kind === "ebook" ? "instant" : "free shipping", url: o.url }));
     const ebook = g.map(i => i.saleInfo || {}).find(s => s.saleability === "FOR_SALE" && s.retailPrice);
     if (ebook) opts.push({ kind: "ebook", k: "Ebook", v: "Google Play Books", price: ebook.retailPrice.amount, sub: "instant", url: ebook.buyLink });
 
@@ -138,21 +138,34 @@
       ...(links.ecampus(b) ? [{ v: "eCampus", url: links.ecampus(b) }] : []),
       ...(live.some(o => o.store === "eBay") ? [] : [{ v: "eBay", url: links.ebay(b) }])
     ];
-    // Sort: free first, then cheapest
-    const order = { free: 0, library: 1 };
-    opts.sort((a, z) => (order[a.kind] ?? 2) - (order[z.kind] ?? 2) || (a.kind in order ? 0 : a.price - z.price));
-
-    const exactFree = opts.find(o => o.kind === "free" && o.exact);
-    const priced = opts.filter(o => o.kind !== "library" && typeof o.price === "number" && o.price > 0).sort((a, z) => a.price - z.price);
-    b.best = exactFree || priced[0] || opts.find(o => o.kind === "free") || null;
-    b.priced = priced.length;
     b.opts = opts;
     b.done = true;
     return b;
   }
 
+  // ---------- choosing what to show ----------
+  // Format the student wants: "print", "online" or "any". Saved on this device.
+  let fmt = "any";
+  try { fmt = localStorage.getItem("ss:fmt") || "any"; } catch {}
+  const isBorrow = o => o.kind === "library" || o.kind === "borrow" || o.k === "Borrow free";
+  const formatOf = o => (o.kind === "library" ? "print" : o.kind === "free" || o.kind === "ebook" || o.kind === "borrow" || o.k === "Borrow free" ? "online" : "print");
+  // Buying (or a free copy you keep) comes first; borrowing is a side option because you have to give it back.
+  function view(b) {
+    const fits = o => fmt === "any" || formatOf(o) === fmt;
+    const all = b.opts || [];
+    const keep = all.filter(o => !isBorrow(o) && fits(o));
+    const rank = o => (o.kind === "free" && o.exact ? 0 : o.kind === "free" ? 2 : 1);
+    keep.sort((a, z) => rank(a) - rank(z) || a.price - z.price);
+    b.buy = keep;
+    b.borrow = all.filter(o => isBorrow(o) && fits(o));
+    b.hidden = all.filter(o => !fits(o)).length;
+    b.best = keep.find(o => rank(o) < 2) || keep[0] || null;
+    return b;
+  }
+
   // ---------- rendering ----------
   function card(b) {
+    view(b);
     const initials = esc((b.title || "?").replace(/^(the|a|an)\s+/i, "").slice(0, 2));
     const pills = [
       b.status && b.status !== "required" ? `<span class="pill">${esc(b.status)}</span>` : `<span class="pill">Required</span>`,
@@ -162,11 +175,13 @@
     const meta = [b.authors, b.edition && `${b.edition.replace(/\s*ed(ition)?\.?$/i, "")} edition`, b.isbn && `ISBN ${b.isbn}`].filter(Boolean).map(esc).join(" · ");
     const best = !b.done ? `<div class="best"><span class="what">Checking prices…</span></div>`
       : b.best ? `<div class="best"><b>Best pick</b><span class="what">${b.best.price > 0 ? esc(b.best.k) + " · " : ""}${esc(b.best.v)}</span><span class="price">${b.best.price === 0 ? "Free" : money(b.best.price)}</span></div>`
-      : `<div class="best"><b>No live price yet</b><span class="what">Try the library first, or compare the stores below</span></div>`;
-    const opts = (b.opts || []).map(o => `<li><a href="${esc(o.url)}" target="_blank" rel="noopener sponsored"><span><span class="k">${esc(o.k)}</span><span class="v">${esc(o.v)}</span></span><span class="p ${o.price === 0 ? "free" : ""}">${o.price === 0 ? "Free" : money(o.price)}${o.sub ? `<small>${esc(o.sub)}</small>` : ""}</span></a></li>`).join("");
+      : `<div class="best none"><b>No live price yet</b><span class="what">${b.hidden ? `Switch to "Either" to see ${b.hidden === 1 ? "1 more option" : b.hidden + " more options"}, or compare the stores below` : "Compare the stores below"}</span></div>`;
+    const row = o => `<li><a href="${esc(o.url)}" target="_blank" rel="noopener sponsored"><span><span class="k">${esc(o.k)}</span><span class="v">${esc(o.v)}</span></span><span class="p ${o.price === 0 ? "free" : ""}">${o.price === 0 ? "Free" : money(o.price)}${o.sub ? `<small>${esc(o.sub)}</small>` : ""}</span></a></li>`;
+    const opts = b.buy.map(row).join("");
+    const borrow = b.borrow.length ? `<details class="borrow"><summary>Or borrow it free <span>(you give it back)</span></summary><ul class="opts">${b.borrow.map(row).join("")}</ul></details>` : "";
     const more = (b.more || []).length ? `<div class="more"><span>Also compare:</span>${b.more.map(m => `<a href="${esc(m.url)}" target="_blank" rel="noopener sponsored">${esc(m.v)}</a>`).join("")}</div>` : "";
     const fix = b.done ? `<div class="isbnfix">${b.guessed ? "We matched this edition ourselves, so double-check it. " : ""}${b.isbn ? "Wrong book or edition? " : "No ISBN found. "}<button type="button" data-fix="${b.id}">${b.isbn ? "Change ISBN" : "Add ISBN"}</button><span data-fixbox="${b.id}"></span></div>` : "";
-    return `<article class="book" id="b${b.id}"><div class="cover">${b.cover ? `<img src="${esc(b.cover)}" alt="" loading="lazy" onerror="this.remove()">` : ""}${b.cover ? "" : initials}</div><div><h3>${esc(b.title || "Book " + b.isbn)}</h3><div class="meta">${meta}</div><div class="pills">${pills}</div>${b.note ? `<div class="note">${esc(b.note)}</div>` : ""}${best}<ul class="opts">${opts}</ul>${more}${fix}</div></article>`;
+    return `<article class="book" id="b${b.id}"><div class="cover">${b.cover ? `<img src="${esc(b.cover)}" alt="" loading="lazy" onerror="this.remove()">` : ""}${b.cover ? "" : initials}</div><div><h3>${esc(b.title || "Book " + b.isbn)}</h3><div class="meta">${meta}</div><div class="pills">${pills}</div>${b.note ? `<div class="note">${esc(b.note)}</div>` : ""}${best}${opts ? `<ul class="opts">${opts}</ul>` : ""}${more}${borrow}${fix}</div></article>`;
   }
 
   function renderAll(courses) {
@@ -189,6 +204,7 @@
     requestAnimationFrame(tick);
   }
   function summary() {
+    books.forEach(view);
     const req = books.filter(b => b.status !== "optional");
     countUp($("nBooks"), books.length, n => Math.round(n));
     countUp($("nFree"), books.filter(b => b.opts && b.opts.some(o => o.kind === "free")).length, n => Math.round(n));
@@ -328,6 +344,15 @@
     return `mailto:?subject=${encodeURIComponent("Question about the required books")}&body=${encodeURIComponent(body)}`;
   }
   function flash(el, msg) { const t = el.textContent; el.textContent = msg; el.classList.add("ok"); setTimeout(() => { el.textContent = t; el.classList.remove("ok"); }, 1800); }
+  const fmtBtns = document.querySelectorAll("[data-fmt]");
+  const markFmt = () => fmtBtns.forEach(x => x.setAttribute("aria-checked", String(x.dataset.fmt === fmt)));
+  markFmt();
+  fmtBtns.forEach(btn => btn.addEventListener("click", () => {
+    fmt = btn.dataset.fmt;
+    try { localStorage.setItem("ss:fmt", fmt); } catch {}
+    markFmt();
+    books.forEach(b => { if ($("b" + b.id)) rerender(b); });
+  }));
   $("copy").addEventListener("click", async () => {
     try { await navigator.clipboard.writeText(listText()); flash($("copy"), "Copied ✓"); }
     catch { showErr("Couldn't copy here. Try a different browser."); }
