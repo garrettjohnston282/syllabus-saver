@@ -1,0 +1,17 @@
+name = "syllabus-saver"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+account_id = "9975785ebe5b4628297134b51c5a0ad1"
+
+# Keep the secrets added in the Cloudflare dashboard (the Anthropic key, eBay keys).
+keep_vars = true
+
+[vars]
+# Sites allowed to use this helper (comma separated)
+ALLOWED_ORIGINS = "https://garrettjohnston282.github.io"
+
+# Each visitor can read a few syllabi a minute, so nobody can run up the AI bill.
+[[ratelimits]]
+name = "AI_LIMIT"
+namespace_id = "1002"
+simple = { limit = 8, period = 60 }

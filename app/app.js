@@ -4,7 +4,7 @@
   const API = (C.workerUrl || "").replace(/\/$/, "");
   const $ = id => document.getElementById(id);
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  let mode = "paste", pdfData = null, books = [], uid = 0;
+  let mode = "paste", pdfData = null, images = [], books = [], uid = 0;
 
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const money = n => n === 0 ? "Free" : "$" + (n < 100 ? n.toFixed(2) : Math.round(n));
@@ -187,12 +187,12 @@
     const text = $("text").value;
     if (API) {
       try {
-        return await getJSON(`${API}/extract`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(mode === "pdf" ? { pdf: pdfData } : { text }) });
+        return await getJSON(`${API}/extract`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(mode === "file" ? (pdfData ? { pdf: pdfData } : { images }) : { text }) });
       } catch (e) {
-        if (e.status !== 503 || mode === "pdf") throw e;
+        if (e.status !== 503 || mode === "file") throw e;
       }
     }
-    if (mode === "pdf") throw new Error("PDF reading is switching on soon. For now, open the PDF, copy the text and paste it here.");
+    if (mode === "file") throw new Error("Reading files is switching on soon. For now, copy the syllabus text and paste it here.");
     const isbns = isbnsIn(text);
     if (!isbns.length) throw new Error("Our AI reader is switching on soon. For now we can only find books by ISBN, so paste text that includes the ISBNs, or add books one by one below.");
     return { books: isbns.map(isbn => ({ isbn, title: "", authors: "", edition: "", status: "required", access_code: false, openstax_slug: "", note: "" })) };
@@ -201,7 +201,7 @@
   async function run() {
     showErr("");
     if (mode === "paste" && $("text").value.trim().length < 10) return showErr("Paste your syllabus first, or tap “Try a sample”.");
-    if (mode === "pdf" && !pdfData) return showErr("Choose a PDF first.");
+    if (mode === "file" && !pdfData && !images.length) return showErr("Choose a PDF, photo or screenshot first.");
     loading(true); $("results").hidden = true;
     try {
       const data = await extract();
@@ -214,7 +214,7 @@
       renderAll(groups);
       $("results").scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
       await Promise.all(books.map(b => enrich(b).then(rerender)));
-      summary();
+      summary(); save();
     } catch (e) {
       loading(false);
       showErr(e.message || "Something went wrong. Please try again.");
@@ -228,7 +228,7 @@
     books.push(b);
     $("list").insertAdjacentHTML("beforeend", card(b));
     $("b" + b.id).classList.add("in");
-    await enrich(b); rerender(b);
+    await enrich(b); rerender(b); save();
   }
 
   // ---------- events ----------
@@ -238,19 +238,102 @@
     document.querySelectorAll("[data-panel]").forEach(p => p.hidden = p.dataset.panel !== mode);
     showErr("");
   }));
-  function takeFile(f) {
-    if (!f) return;
-    if (f.type !== "application/pdf") return showErr("That isn't a PDF. Try a PDF, or paste the text instead.");
-    if (f.size > 10 * 1024 * 1024) return showErr("That PDF is over 10 MB. Paste the text instead.");
-    const r = new FileReader();
-    r.onload = () => { pdfData = String(r.result).split(",")[1]; $("dropLabel").textContent = "✓ " + f.name; showErr(""); };
-    r.readAsDataURL(f);
+  async function shrink(file) {
+    // Phone photos are huge. Resize to a size the AI reads well and that uploads fast.
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, 1800 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    return c.toDataURL("image/jpeg", 0.85);
   }
-  $("file").addEventListener("change", e => takeFile(e.target.files[0]));
+  async function takeFiles(list) {
+    const files = [...(list || [])];
+    if (!files.length) return;
+    pdfData = null; images = []; $("thumbs") && $("thumbs").remove();
+    const pdf = files.find(f => f.type === "application/pdf");
+    if (pdf) {
+      if (pdf.size > 10 * 1024 * 1024) return showErr("That PDF is over 10 MB. Paste the text instead.");
+      const r = new FileReader();
+      r.onload = () => { pdfData = String(r.result).split(",")[1]; $("dropLabel").textContent = "✓ " + pdf.name; showErr(""); };
+      r.readAsDataURL(pdf);
+      return;
+    }
+    const pics = files.filter(f => f.type.startsWith("image/") || /\.(heic|heif)$/i.test(f.name)).slice(0, 6);
+    if (!pics.length) return showErr("That isn't a PDF or a picture. Try one of those, or paste the text.");
+    $("dropLabel").textContent = "Getting your pictures ready…";
+    try {
+      const urls = await Promise.all(pics.map(shrink));
+      images = urls.map(u => ({ media_type: "image/jpeg", data: u.split(",")[1] }));
+      $("dropLabel").textContent = `✓ ${images.length} picture${images.length > 1 ? "s" : ""} ready`;
+      $("drop").insertAdjacentHTML("beforeend", `<div class="thumbs" id="thumbs">${urls.map(u => `<img src="${u}" alt="">`).join("")}</div>`);
+      showErr("");
+    } catch {
+      $("dropLabel").textContent = "Drop your syllabus here";
+      showErr("We couldn't open that picture. Try a screenshot, or a JPG or PNG photo.");
+    }
+  }
+  $("file").addEventListener("change", e => takeFiles(e.target.files));
   const drop = $("drop");
   ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
   ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
-  drop.addEventListener("drop", e => takeFile(e.dataTransfer.files[0]));
+  drop.addEventListener("drop", e => takeFiles(e.dataTransfer.files));
+  document.addEventListener("paste", e => {
+    const f = [...(e.clipboardData && e.clipboardData.files || [])];
+    if (f.length && f.some(x => x.type.startsWith("image/"))) { document.querySelector('[data-tab="file"]').click(); takeFiles(f); }
+  });
+
+  // ---------- save, copy, share, email ----------
+  const KEY = "ss:last";
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify({ at: Date.now(), books: books.filter(b => b.done) })); } catch {}
+  }
+  function listText() {
+    const lines = ["My books (found with Syllabus Saver):", ""];
+    books.forEach(b => {
+      lines.push(`• ${b.title || "ISBN " + b.isbn}${b.edition ? ` (${b.edition.replace(/\s*ed(ition)?\.?$/i, "")} ed.)` : ""}${b.isbn ? ` ISBN ${b.isbn}` : ""}`);
+      if (b.best) lines.push(`  Best pick: ${b.best.v}${typeof b.best.price === "number" ? ` (${b.best.price === 0 ? "free" : money(b.best.price)})` : ""} ${b.best.url}`);
+    });
+    lines.push("", "Find yours: " + new URL("./", location.href).href);
+    return lines.join("\n");
+  }
+  function profMail() {
+    const withEd = books.filter(b => b.status !== "optional" && b.title);
+    const names = withEd.map(b => `- ${b.title}${b.edition ? `, ${b.edition.replace(/\s*ed(ition)?\.?$/i, "")} edition` : ""}`).join("\n");
+    const body = `Hi Professor,\n\nI'm getting ready for your class and want to keep my book costs down. Would an older edition of these be OK, or do I need the exact edition listed?\n\n${names}\n\nThank you!`;
+    return `mailto:?subject=${encodeURIComponent("Question about the required books")}&body=${encodeURIComponent(body)}`;
+  }
+  function flash(el, msg) { const t = el.textContent; el.textContent = msg; el.classList.add("ok"); setTimeout(() => { el.textContent = t; el.classList.remove("ok"); }, 1800); }
+  $("copy").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(listText()); flash($("copy"), "Copied ✓"); }
+    catch { showErr("Couldn't copy here. Try a different browser."); }
+  });
+  if (navigator.share) {
+    $("share").hidden = false;
+    $("share").addEventListener("click", () => navigator.share({ title: "My textbook list", text: listText() }).catch(() => {}));
+  }
+  $("prof").addEventListener("click", e => { e.currentTarget.href = profMail(); });
+  $("again").addEventListener("click", () => {
+    $("results").hidden = true; books = []; $("list").innerHTML = "";
+    $("text").value = ""; pdfData = null; images = []; $("thumbs") && $("thumbs").remove(); $("dropLabel").textContent = "Drop your syllabus here";
+    $("input").scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "center" });
+  });
+  try {
+    const last = JSON.parse(localStorage.getItem(KEY) || "null");
+    if (last && last.books && last.books.length && Date.now() - last.at < 60 * 864e5) {
+      const n = last.books.length;
+      $("backMsg").textContent = `Welcome back. Your last list had ${n} book${n > 1 ? "s" : ""}.`;
+      $("back").hidden = false;
+      $("restore").addEventListener("click", () => {
+        books = last.books.map(b => ({ ...b, id: ++uid }));
+        const groups = [];
+        books.forEach(b => { let g = groups.find(x => x.name === (b.course || "")); if (!g) groups.push(g = { name: b.course || "", books: [] }); g.books.push(b); });
+        $("back").hidden = true; $("results").hidden = false;
+        renderAll(groups);
+        $("results").scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+      });
+    }
+  } catch {}
   $("go").addEventListener("click", run);
   $("addForm").addEventListener("submit", e => { e.preventDefault(); addBook($("addInput").value); $("addInput").value = ""; });
   $("list").addEventListener("click", e => {
@@ -263,7 +346,7 @@
       if (!validIsbn(inp.value)) { inp.style.borderColor = "var(--acc)"; return; }
       const b = books.find(x => x.id == id);
       Object.assign(b, { isbn: to13(inp.value), title: "", authors: "", cover: "", guessed: false, done: false, opts: [], best: null });
-      rerender(b); await enrich(b); rerender(b);
+      rerender(b); await enrich(b); rerender(b); save();
     });
   });
   $("sample").addEventListener("click", () => {
