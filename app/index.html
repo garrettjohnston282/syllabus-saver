@@ -5,6 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Syllabus Saver: find your books for less</title>
 <meta name="description" content="Paste or upload your syllabus. Syllabus Saver finds every required book and the cheapest legal way to get it: free open copies, library, ebook, used, rental and new.">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#ff4a1c">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Syllabus Saver">
+<meta property="og:title" content="Syllabus Saver: find your books for less">
+<meta property="og:description" content="Paste or upload your syllabus. Get the cheapest legal way to get every book: free copies, library, rentals and used. Free for students.">
+<meta property="og:url" content="https://garrettjohnston282.github.io/syllabus-saver/app/">
+<meta property="og:image" content="https://garrettjohnston282.github.io/syllabus-saver/og.png">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://garrettjohnston282.github.io/syllabus-saver/og.png">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600;700&family=Sofia+Sans+Condensed:wght@800&display=swap" rel="stylesheet">
 <style>
@@ -93,9 +104,15 @@ textarea:focus,input:focus{outline:3px solid var(--acc);outline-offset:1px;borde
 .tips a{color:#ff9a7d}
 .disc{font-size:13px;color:var(--muted);text-align:center;margin-top:24px}
 footer{padding:24px 0;font-size:14px;color:var(--muted);text-align:center;border-top:1px solid var(--line)}
+.tools{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 0}
+.tool{display:inline-flex;align-items:center;min-height:44px;padding:0 14px;border:2px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);font:inherit;font-size:15px;font-weight:700;text-decoration:none;cursor:pointer;transition:border-color .15s}
+.tool:hover{border-color:var(--acc)}.tool.ok{border-color:var(--free);color:var(--free)}
+.back{max-width:760px;margin:22px auto 0;background:var(--soft);border-radius:14px;padding:12px 16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;font-weight:600}
+.back button{background:var(--acc);color:#fff;border:0;border-radius:10px;padding:8px 14px;font:inherit;font-weight:700;cursor:pointer}
+.thumbs{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;margin-top:8px}.thumbs img{width:54px;height:54px;object-fit:cover;border-radius:8px;border:2px solid var(--line)}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 [hidden]{display:none!important}
-@media(max-width:620px){.sum{grid-template-columns:minmax(0,1fr)}.book{grid-template-columns:60px minmax(0,1fr);gap:12px}.cover{width:60px;font-size:20px}}
+@media(max-width:620px){.sum{gap:8px}.sum div{padding:12px;border-radius:14px}.sum .big{font-size:36px}.sum span{font-size:13px;line-height:1.25}.book{grid-template-columns:60px minmax(0,1fr);gap:12px}.cover{width:60px;font-size:20px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.rise,.book{opacity:1;transform:none}}
 </style>
 </head>
@@ -108,27 +125,28 @@ footer{padding:24px 0;font-size:14px;color:var(--muted);text-align:center;border
     <p class="rise d2">Paste or upload your syllabus. We find every required book and the cheapest legal way to get it.</p>
   </header>
 
+  <div class="back" id="back" hidden><span id="backMsg">Welcome back.</span> <button type="button" id="restore">Show my last list</button></div>
   <section class="box rise d3" id="input">
     <div class="tabs" role="tablist">
       <button role="tab" aria-selected="true" data-tab="paste">Paste text</button>
-      <button role="tab" aria-selected="false" data-tab="pdf">Upload PDF</button>
+      <button role="tab" aria-selected="false" data-tab="file">PDF or photo</button>
     </div>
     <div data-panel="paste">
       <label class="sr" for="text">Syllabus text</label>
       <textarea id="text" placeholder="Paste your whole syllabus, or just the 'Required texts' part. You can paste several classes at once."></textarea>
     </div>
-    <div data-panel="pdf" hidden>
+    <div data-panel="file" hidden>
       <label class="drop" id="drop" for="file">
-        <strong id="dropLabel">Drop your syllabus PDF here</strong>
-        <span>or tap to choose a file (up to 10 MB)</span>
-        <input id="file" type="file" accept="application/pdf" class="sr">
+        <strong id="dropLabel">Drop your syllabus here</strong>
+        <span>A PDF, or up to 6 photos or screenshots of it. Tap to choose.</span>
+        <input id="file" type="file" accept="application/pdf,image/*" multiple class="sr">
       </label>
     </div>
     <div class="row">
       <button class="go" id="go">Find my books</button>
       <button class="ghost" id="sample" type="button">Try a sample</button>
     </div>
-    <p class="fine">We don't save your syllabus. No account needed.</p>
+    <p class="fine">Your syllabus isn't stored on our servers. No account needed.</p>
     <div class="err" id="err" hidden></div>
   </section>
 
@@ -142,6 +160,12 @@ footer{padding:24px 0;font-size:14px;color:var(--muted);text-align:center;border
       <div><span class="big" id="nBooks">0</span><span>books found</span></div>
       <div><span class="big" id="nFree">0</span><span>with a free option</span></div>
       <div><span class="big" id="lowTotal">$0</span><span>lowest prices we found</span></div>
+    </div>
+    <div class="tools">
+      <button type="button" class="tool" id="copy">Copy my list</button>
+      <button type="button" class="tool" id="share" hidden>Share</button>
+      <a class="tool" id="prof" href="#">Email my professor about older editions</a>
+      <button type="button" class="tool" id="again">Start over</button>
     </div>
     <div id="list"></div>
     <form class="add" id="addForm">

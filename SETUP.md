@@ -22,6 +22,15 @@ Doing the steps below switches on AI reading (any syllabus, PDFs too) and live e
 
 To check it worked, open the Worker's address in your browser. It should show `"ai":true`.
 
+## 2b. Automatic helper updates (do this once, about 5 minutes)
+After this, every change Claude makes to `worker/` goes live by itself, and the per-visitor speed limit is switched on.
+1. In Cloudflare, click your profile icon (top right), then **Profile**, then **API Tokens**, then **Create Token**.
+2. Next to **Edit Cloudflare Workers**, click **Use template**. Under **Account Resources**, pick your account. Under **Zone Resources**, pick **All zones**. Click **Continue to summary**, then **Create Token**. Copy the token.
+   (If you saved the token you made for Fork U, you can reuse it instead.)
+3. On GitHub, open the syllabus-saver repo, then **Settings**, then **Secrets and variables**, then **Actions**, then **New repository secret**.
+   Name: `CLOUDFLARE_API_TOKEN`. Value: the token. Click **Add secret**.
+4. Tell Claude. Claude starts the first deploy and checks it.
+
 ## 3. Affiliate programs (how you get paid)
 Apply to each one. Use https://garrettjohnston282.github.io/syllabus-saver/ as your website. Send Claude each ID when it's approved.
 

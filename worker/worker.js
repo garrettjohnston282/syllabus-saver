@@ -3,13 +3,14 @@
  *
  * The web page can't hold secret keys, because anyone can read a page's code.
  * This small server holds them instead. It does three jobs:
- *   POST /extract  -> reads a syllabus (text or PDF) with Claude and returns the required books
+ *   POST /extract  -> reads a syllabus (text, PDF or photos) with Claude and returns the required books
  *   GET  /lookup   -> looks a book up on Google Books (ebook price, free copies, cover)
  *   GET  /ebay     -> cheapest eBay listings for an ISBN, with your affiliate tag
  *
  * It is one file with no packages, so it can be pasted straight into the
  * Cloudflare dashboard editor. Settings live in the Worker's "Variables and Secrets":
  *   ANTHROPIC_API_KEY   (secret, required for /extract)
+ *   AI_LIMIT            (rate-limit binding from wrangler.toml; optional, a rough backup limit is built in)
  *   ALLOWED_ORIGINS     (comma list, e.g. https://garrettjohnston282.github.io)
  *   GOOGLE_BOOKS_KEY    (secret, optional; raises Google Books limits)
  *   EBAY_CLIENT_ID, EBAY_CLIENT_SECRET, EBAY_CAMPAIGN_ID  (optional; turns on live eBay prices)
@@ -18,6 +19,21 @@
 const MODEL = "claude-haiku-5-5";
 const MAX_TEXT_CHARS = 120000;
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
+const MAX_IMAGES = 6;
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+
+// Backup limit for when the Cloudflare rate-limit binding (AI_LIMIT) isn't set up:
+// counts per visitor inside this server copy. Rough, but stops a single runaway script.
+const recent = new Map();
+function localLimit(key, limit = 8, windowMs = 60000) {
+  const now = Date.now();
+  const hits = (recent.get(key) || []).filter(t => now - t < windowMs);
+  hits.push(now);
+  recent.set(key, hits);
+  if (recent.size > 5000) recent.clear();
+  return hits.length <= limit;
+}
 
 const OPENSTAX = [
   "biology-2e", "concepts-biology", "anatomy-and-physiology-2e", "microbiology",
@@ -72,6 +88,7 @@ Rules:
 - Mark each item required, recommended or optional, following the syllabus wording.
 - openstax_slug: set it when the item is an OpenStax book, or when it is a standard intro textbook and a free OpenStax book covers the same course closely. Leave it empty for literature, specialized or advanced books.
 - A paste can hold several courses. Tag each book with its course.
+- Photos may be tilted, blurry or cut off. Read what you can and skip what you can't read; never make up a title.
 - If the text is not a syllabus or lists no books, return an empty books list.`;
 
 export default {
@@ -121,8 +138,13 @@ async function extract(request, env, cors) {
   if (!originAllowed(request, env)) return json({ error: "This site isn't allowed to use the helper." }, 403, cors);
   if (!env.ANTHROPIC_API_KEY) return json({ error: "AI reading isn't switched on yet." }, 503, cors);
 
+  const who = request.headers.get("cf-connecting-ip") || "unknown";
+  const allowed = env.AI_LIMIT ? (await env.AI_LIMIT.limit({ key: "extract:" + who })).success : localLimit(who);
+  if (!allowed) return json({ error: "Whoa, that's a lot of syllabi. Wait a minute and try again." }, 429, cors);
+  if (Number(request.headers.get("content-length") || 0) > 26 * 1024 * 1024) return json({ error: "That's too big. Try fewer or smaller files." }, 413, cors);
+
   const body = await request.json().catch(() => null);
-  if (!body) return json({ error: "Send JSON with text or pdf." }, 400, cors);
+  if (!body) return json({ error: "Send JSON with text, pdf or images." }, 400, cors);
 
   const content = [];
   if (body.pdf) {
@@ -130,9 +152,17 @@ async function extract(request, env, cors) {
     if (b64.length * 0.75 > MAX_PDF_BYTES) return json({ error: "That PDF is too big. Try one under 10 MB, or paste the text." }, 413, cors);
     content.push({ type: "document", source: { type: "base64", media_type: "application/pdf", data: b64 } });
   }
+  const images = Array.isArray(body.images) ? body.images.slice(0, MAX_IMAGES) : [];
+  for (const img of images) {
+    const type = String(img && img.media_type || "");
+    const data = String(img && img.data || "").replace(/^data:[^,]+,/, "").replace(/\s/g, "");
+    if (!IMAGE_TYPES.includes(type) || !data) return json({ error: "One of those pictures didn't work. Try a JPG or PNG." }, 400, cors);
+    if (data.length * 0.75 > MAX_IMAGE_BYTES) return json({ error: "One of those pictures is too big." }, 413, cors);
+    content.push({ type: "image", source: { type: "base64", media_type: type, data } });
+  }
   const text = String(body.text || "").slice(0, MAX_TEXT_CHARS);
-  if (!body.pdf && text.trim().length < 20) return json({ error: "Paste a bit more of the syllabus so we can find the books." }, 400, cors);
-  content.push({ type: "text", text: text ? `Syllabus text:\n\n${text}` : "List the course materials in this syllabus." });
+  if (!body.pdf && !images.length && text.trim().length < 20) return json({ error: "Paste a bit more of the syllabus so we can find the books." }, 400, cors);
+  content.push({ type: "text", text: text ? `Syllabus text:\n\n${text}` : images.length ? "These are photos or screenshots of a syllabus. List its course materials." : "List the course materials in this syllabus." });
 
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
