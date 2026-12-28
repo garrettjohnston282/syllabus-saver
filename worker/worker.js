@@ -310,5 +310,5 @@ async function prices(url, env, cors) {
     if (!best[k] || o.total < best[k].total) best[k] = o;
   });
   const offers = Object.values(best).sort((a, b) => a.total - b.total);
-  return json({ offers, sources: { booksrun: !!env.BOOKSRUN_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET) } }, 200, cors, { "Cache-Control": "public, max-age=1800" });
+  return json({ offers, sources: { booksrun: !!env.BOOKSRUN_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET) } }, 200, cors, { "Cache-Control": offers.length ? "public, max-age=600" : "no-store" });
 }

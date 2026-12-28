@@ -77,7 +77,7 @@
   }
   async function livePrices(isbn) {
     if (!API || !isbn) return [];
-    try { return (await timeout(getJSON(`${API}/prices?isbn=${isbn}`), 12000)).offers || []; } catch { return []; }
+    try { return (await timeout(getJSON(`${API}/prices?isbn=${isbn}`, { cache: "no-store" }), 12000)).offers || []; } catch { return []; }
   }
 
   // Find an ISBN when the syllabus didn't print one
@@ -386,12 +386,14 @@
       $("backMsg").textContent = `Welcome back. Your last list had ${n} book${n > 1 ? "s" : ""}.`;
       $("back").hidden = false;
       $("restore").addEventListener("click", () => {
-        books = last.books.map(b => ({ ...b, id: ++uid }));
+        // Prices change daily, so look them up again instead of showing old ones
+        books = last.books.map(b => ({ ...b, id: ++uid, done: false, opts: [], more: [], best: null }));
         const groups = [];
         books.forEach(b => { let g = groups.find(x => x.name === (b.course || "")); if (!g) groups.push(g = { name: b.course || "", books: [] }); g.books.push(b); });
         $("back").hidden = true; $("results").hidden = false;
         renderAll(groups);
         $("results").scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+        Promise.all(books.map(b => enrich(b).then(rerender))).then(() => { summary(); save(); });
       });
     }
   } catch {}
