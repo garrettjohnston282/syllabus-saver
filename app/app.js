@@ -1,0 +1,288 @@
+// Syllabus Saver app. Plain JavaScript, no build step.
+(() => {
+  const C = window.SS_CONFIG || {};
+  const API = (C.workerUrl || "").replace(/\/$/, "");
+  const $ = id => document.getElementById(id);
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let mode = "paste", pdfData = null, books = [], uid = 0;
+
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const money = n => n === 0 ? "Free" : "$" + (n < 100 ? n.toFixed(2) : Math.round(n));
+
+  // ---------- ISBN helpers ----------
+  const clean = s => String(s || "").replace(/[^0-9Xx]/g, "").toUpperCase();
+  function validIsbn(s) {
+    s = clean(s);
+    if (s.length === 10) { let t = 0; for (let i = 0; i < 10; i++) t += (s[i] === "X" ? 10 : +s[i]) * (10 - i); return t % 11 === 0; }
+    if (s.length === 13 && /^97[89]/.test(s)) { let t = 0; for (let i = 0; i < 13; i++) t += +s[i] * (i % 2 ? 3 : 1); return t % 10 === 0; }
+    return false;
+  }
+  function to13(s) {
+    s = clean(s);
+    if (s.length !== 10) return s;
+    const b = "978" + s.slice(0, 9); let t = 0;
+    for (let i = 0; i < 12; i++) t += +b[i] * (i % 2 ? 3 : 1);
+    return b + ((10 - (t % 10)) % 10);
+  }
+  function isbnsIn(text) {
+    const found = new Set();
+    (text.match(/(?:97[89][\s-]?)?(?:\d[\s-]?){9}[\dXx]/g) || []).forEach(m => { const c = clean(m); if (validIsbn(c)) found.add(to13(c)); });
+    return [...found];
+  }
+
+  // ---------- affiliate links ----------
+  const wrap = (store, url) => (C.wrap && C.wrap[store]) ? C.wrap[store].replace("{url}", encodeURIComponent(url)) : url;
+  const q = b => encodeURIComponent(b.isbn || [b.title, b.authors].filter(Boolean).join(" "));
+  const links = {
+    amazon: b => `https://www.amazon.com/s?k=${q(b)}&i=stripbooks${C.amazonTag ? "&tag=" + encodeURIComponent(C.amazonTag) : ""}`,
+    ebay: b => `https://www.ebay.com/sch/i.html?_nkw=${q(b)}${C.ebayCampaignId ? `&mkcid=1&mkrid=711-53200-19255-0&siteid=0&campid=${encodeURIComponent(C.ebayCampaignId)}&toolid=10001&mkevt=1` : ""}`,
+    abebooks: b => wrap("abebooks", b.isbn ? `https://www.abebooks.com/servlet/SearchResults?isbn=${b.isbn}&sortby=17` : `https://www.abebooks.com/servlet/SearchResults?kn=${q(b)}&sortby=17`),
+    thriftbooks: b => wrap("thriftbooks", `https://www.thriftbooks.com/browse/?b.search=${q(b)}`),
+    ecampus: b => b.isbn ? wrap("ecampus", `https://www.ecampus.com/book/bk/${b.isbn}`) : null,
+    library: b => b.isbn ? `https://search.worldcat.org/search?q=bn:${b.isbn}` : `https://search.worldcat.org/search?q=${q(b)}`
+  };
+
+  // ---------- data sources ----------
+  async function getJSON(url, opts) {
+    const r = await fetch(url, opts);
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { const e = new Error(d.error || "Request failed"); e.status = r.status; e.data = d; throw e; }
+    return d;
+  }
+  const timeout = (p, ms = 9000) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
+
+  async function google(params) {
+    const u = API ? `${API}/lookup?${params}` : `https://www.googleapis.com/books/v1/volumes?country=US&printType=books&maxResults=5&q=${encodeURIComponent(new URLSearchParams(params).get("isbn") ? "isbn:" + new URLSearchParams(params).get("isbn") : new URLSearchParams(params).get("q"))}`;
+    try { return (await timeout(getJSON(u))).items || []; } catch { return []; }
+  }
+  async function openLibrary(b) {
+    const base = "https://openlibrary.org/search.json?fields=key,title,author_name,isbn,cover_i,ebook_access,ia,lending_identifier_s&limit=3&";
+    const u = b.isbn ? base + "isbn=" + b.isbn : base + new URLSearchParams({ title: b.title, ...(b.authors ? { author: b.authors.split(",")[0] } : {}) });
+    try { return (await timeout(getJSON(u))).docs || []; } catch { return []; }
+  }
+  async function ebayItems(isbn) {
+    if (!API || !isbn) return [];
+    try { return (await timeout(getJSON(`${API}/ebay?isbn=${isbn}`))).items || []; } catch { return []; }
+  }
+
+  // Find an ISBN when the syllabus didn't print one
+  async function findIsbn(b) {
+    const items = await google(new URLSearchParams({ q: `intitle:${b.title}${b.authors ? " inauthor:" + b.authors.split(",")[0] : ""}` }).toString());
+    const ed = (b.edition || "").match(/\d+/);
+    const pick = items.find(i => ed && new RegExp(`\\b${ed[0]}(st|nd|rd|th)?\\b`, "i").test((i.volumeInfo.title || "") + " " + (i.volumeInfo.subtitle || ""))) || items[0];
+    const id = pick && (pick.volumeInfo.industryIdentifiers || []).find(x => x.type === "ISBN_13") || pick && (pick.volumeInfo.industryIdentifiers || []).find(x => x.type === "ISBN_10");
+    if (id) return to13(id.identifier);
+    const docs = await openLibrary(b);
+    const isb = docs[0] && (docs[0].isbn || []).find(x => /^97[89]\d{10}$/.test(x));
+    return isb || "";
+  }
+
+  // ---------- build each book's options ----------
+  async function enrich(b) {
+    if (!b.isbn && b.title) { b.isbn = await findIsbn(b); b.guessed = !!b.isbn; }
+    if (b.isbn) b.isbn = to13(b.isbn);
+    const [g, ol, eb] = await Promise.all([b.isbn ? google("isbn=" + b.isbn) : Promise.resolve([]), openLibrary(b), ebayItems(b.isbn)]);
+    const opts = [];
+    const vi = g[0] && g[0].volumeInfo;
+    if (vi) {
+      if (!b.title) b.title = vi.title + (vi.subtitle ? ": " + vi.subtitle : "");
+      if (!b.authors && vi.authors) b.authors = vi.authors.join(", ");
+      b.cover = b.cover || (vi.imageLinks && (vi.imageLinks.thumbnail || vi.imageLinks.smallThumbnail) || "").replace("http:", "https:");
+    }
+    const old = ol[0];
+    if (old) {
+      if (!b.title) b.title = old.title;
+      if (!b.authors && old.author_name) b.authors = old.author_name.slice(0, 3).join(", ");
+      if (!b.cover && old.cover_i) b.cover = `https://covers.openlibrary.org/b/id/${old.cover_i}-M.jpg`;
+    }
+
+    // 1. Free
+    if (b.openstax_slug) opts.push({ kind: "free", k: "Free open textbook", v: b.openstaxIsSame ? "Read it free on OpenStax" : "OpenStax covers this course. Ask your professor if it works", price: 0, url: `https://openstax.org/details/books/${b.openstax_slug}`, exact: !!b.openstaxIsSame });
+    g.forEach(i => {
+      const a = i.accessInfo || {}, s = i.saleInfo || {};
+      if (s.saleability === "FREE" || a.accessViewStatus === "FULL_PUBLIC_DOMAIN") opts.push({ kind: "free", k: "Free ebook", v: "Read free on Google Books", price: 0, url: a.webReaderLink || i.volumeInfo.previewLink, exact: true });
+    });
+    if (old && old.ebook_access === "public") opts.push({ kind: "free", k: "Free ebook", v: "Read free on Open Library", price: 0, url: `https://openlibrary.org${old.key}`, exact: true });
+    if (old && old.ebook_access === "borrowable") opts.push({ kind: "free", k: "Borrow free", v: "Borrow the ebook on Open Library", price: 0, url: `https://openlibrary.org${old.key}`, exact: true });
+
+    // 2. Library
+    opts.push({ kind: "library", k: "Library", v: "Find a library copy near you", price: null, url: links.library(b) });
+
+    // 3. Priced options we can see right now
+    const ebook = g.map(i => i.saleInfo || {}).find(s => s.saleability === "FOR_SALE" && s.retailPrice);
+    if (ebook) opts.push({ kind: "ebook", k: "Ebook", v: "Google Play Books", price: ebook.retailPrice.amount, url: ebook.buyLink });
+    if (eb.length) { const e = eb[0]; opts.push({ kind: "used", k: e.condition && /new/i.test(e.condition) ? "New" : "Used", v: `eBay${e.condition ? ", " + e.condition.toLowerCase() : ""}`, price: e.total, sub: e.shipping ? "incl. shipping" : "free shipping", url: e.url }); }
+
+    // 4. Stores to compare (rent, used, new)
+    opts.push({ kind: "store", k: "Rent, used or new", v: "Amazon", price: null, url: links.amazon(b) });
+    opts.push({ kind: "store", k: "Used, lowest total price first", v: "AbeBooks", price: null, url: links.abebooks(b) });
+    opts.push({ kind: "store", k: "Used", v: "ThriftBooks", price: null, url: links.thriftbooks(b) });
+    const ec = links.ecampus(b); if (ec) opts.push({ kind: "store", k: "Rent or buy", v: "eCampus", price: null, url: ec });
+    if (!eb.length) opts.push({ kind: "store", k: "Used", v: "eBay", price: null, url: links.ebay(b) });
+
+    const exactFree = opts.find(o => o.kind === "free" && o.exact);
+    const priced = opts.filter(o => typeof o.price === "number" && o.price > 0).sort((a, z) => a.price - z.price);
+    b.best = exactFree || priced[0] || opts.find(o => o.kind === "free") || null;
+    b.opts = opts;
+    b.done = true;
+    return b;
+  }
+
+  // ---------- rendering ----------
+  function card(b) {
+    const initials = esc((b.title || "?").replace(/^(the|a|an)\s+/i, "").slice(0, 2));
+    const pills = [
+      b.status && b.status !== "required" ? `<span class="pill">${esc(b.status)}</span>` : `<span class="pill">Required</span>`,
+      b.opts && b.opts.some(o => o.kind === "free") ? `<span class="pill free">Free option</span>` : "",
+      b.access_code ? `<span class="pill warn">Access code needed</span>` : ""
+    ].join("");
+    const meta = [b.authors, b.edition && `${b.edition.replace(/\s*ed(ition)?\.?$/i, "")} edition`, b.isbn && `ISBN ${b.isbn}`].filter(Boolean).map(esc).join(" · ");
+    const best = !b.done ? `<div class="best"><span class="what">Checking prices…</span></div>`
+      : b.best ? `<div class="best"><b>Best pick</b><span class="what">${esc(b.best.v)}</span><span class="price">${b.best.price === 0 ? "Free" : money(b.best.price)}</span></div>`
+      : `<div class="best"><b>Compare</b><span class="what">Tap a store below to see today's price</span></div>`;
+    const opts = (b.opts || []).map(o => `<li><a href="${esc(o.url)}" target="_blank" rel="noopener sponsored"><span><span class="k">${esc(o.k)}</span><span class="v">${esc(o.v)}</span></span><span class="p ${o.price === 0 ? "free" : ""}">${o.price === 0 ? "Free" : typeof o.price === "number" ? money(o.price) + (o.sub ? `<small>${esc(o.sub)}</small>` : "") : "See price →"}</span></a></li>`).join("");
+    const fix = b.done ? `<div class="isbnfix">${b.guessed ? "We matched this edition ourselves, so double-check it. " : ""}${b.isbn ? "Wrong book or edition? " : "No ISBN found. "}<button type="button" data-fix="${b.id}">${b.isbn ? "Change ISBN" : "Add ISBN"}</button><span data-fixbox="${b.id}"></span></div>` : "";
+    return `<article class="book" id="b${b.id}"><div class="cover">${b.cover ? `<img src="${esc(b.cover)}" alt="" loading="lazy" onerror="this.remove()">` : ""}${b.cover ? "" : initials}</div><div><h3>${esc(b.title || "Book " + b.isbn)}</h3><div class="meta">${meta}</div><div class="pills">${pills}</div>${b.note ? `<div class="note">${esc(b.note)}</div>` : ""}${best}<ul class="opts">${opts}</ul>${fix}</div></article>`;
+  }
+
+  function renderAll(courses) {
+    const list = $("list");
+    list.innerHTML = courses.map(c => (c.name ? `<h2 class="course">${esc(c.name)}</h2>` : "") + c.books.map(card).join("")).join("");
+    requestAnimationFrame(() => list.querySelectorAll(".book").forEach((el, i) => setTimeout(() => el.classList.add("in"), reduce ? 0 : i * 120)));
+    summary();
+  }
+  function rerender(b) {
+    const el = $("b" + b.id); if (!el) return;
+    el.outerHTML = card(b);
+    const n = $("b" + b.id); n.classList.add("in");
+    summary();
+  }
+  function countUp(el, to, fmt) {
+    if (reduce) { el.textContent = fmt(to); return; }
+    const from = parseFloat(el.dataset.v || "0"), t0 = performance.now();
+    el.dataset.v = to;
+    const tick = t => { const p = Math.min(1, (t - t0) / 700), e = 1 - (1 - p) ** 3; el.textContent = fmt(from + (to - from) * e); if (p < 1) requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  }
+  function summary() {
+    const req = books.filter(b => b.status !== "optional");
+    countUp($("nBooks"), books.length, n => Math.round(n));
+    countUp($("nFree"), books.filter(b => b.opts && b.opts.some(o => o.kind === "free")).length, n => Math.round(n));
+    let total = 0, unknown = false;
+    req.forEach(b => { if (b.best && typeof b.best.price === "number") total += b.best.price; else unknown = true; });
+    countUp($("lowTotal"), total, n => "$" + Math.round(n) + (unknown && books.every(b => b.done) ? "+" : ""));
+  }
+
+  // ---------- main flow ----------
+  const msgs = ["Reading your syllabus…", "Finding every required book…", "Checking for free copies…", "Comparing prices…"];
+  let msgTimer;
+  function loading(on) {
+    $("loading").classList.toggle("on", on); $("go").disabled = on;
+    clearInterval(msgTimer);
+    if (on) { let i = 0; $("loadMsg").textContent = msgs[0]; msgTimer = setInterval(() => { i = Math.min(i + 1, msgs.length - 1); $("loadMsg").textContent = msgs[i]; }, 1600); }
+  }
+  function showErr(m) { $("err").textContent = m; $("err").hidden = !m; }
+
+  async function extract() {
+    const text = $("text").value;
+    if (API) {
+      try {
+        return await getJSON(`${API}/extract`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(mode === "pdf" ? { pdf: pdfData } : { text }) });
+      } catch (e) {
+        if (e.status !== 503 || mode === "pdf") throw e;
+      }
+    }
+    if (mode === "pdf") throw new Error("PDF reading is switching on soon. For now, open the PDF, copy the text and paste it here.");
+    const isbns = isbnsIn(text);
+    if (!isbns.length) throw new Error("Our AI reader is switching on soon. For now we can only find books by ISBN, so paste text that includes the ISBNs, or add books one by one below.");
+    return { books: isbns.map(isbn => ({ isbn, title: "", authors: "", edition: "", status: "required", access_code: false, openstax_slug: "", note: "" })) };
+  }
+
+  async function run() {
+    showErr("");
+    if (mode === "paste" && $("text").value.trim().length < 10) return showErr("Paste your syllabus first, or tap “Try a sample”.");
+    if (mode === "pdf" && !pdfData) return showErr("Choose a PDF first.");
+    loading(true); $("results").hidden = true;
+    try {
+      const data = await extract();
+      books = (data.books || []).map(b => ({ ...b, id: ++uid, openstaxIsSame: !!b.openstax_exact || /openstax/i.test((b.authors || "") + " " + (b.title || "")) }));
+      if (!books.length) throw new Error("We couldn't find any books in that. Try pasting the “Required texts” or “Course materials” section.");
+      loading(false);
+      $("results").hidden = false;
+      const groups = [];
+      books.forEach(b => { let g = groups.find(x => x.name === (b.course || "")); if (!g) groups.push(g = { name: b.course || "", books: [] }); g.books.push(b); });
+      renderAll(groups);
+      $("results").scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+      await Promise.all(books.map(b => enrich(b).then(rerender)));
+      summary();
+    } catch (e) {
+      loading(false);
+      showErr(e.message || "Something went wrong. Please try again.");
+    }
+  }
+
+  async function addBook(value) {
+    value = value.trim(); if (!value) return;
+    const isbn = validIsbn(value) ? to13(value) : "";
+    const b = { id: ++uid, course: "", isbn, title: isbn ? "" : value, authors: "", edition: "", status: "required", access_code: false, openstax_slug: "", note: "" };
+    books.push(b);
+    $("list").insertAdjacentHTML("beforeend", card(b));
+    $("b" + b.id).classList.add("in");
+    await enrich(b); rerender(b);
+  }
+
+  // ---------- events ----------
+  document.querySelectorAll("[data-tab]").forEach(t => t.addEventListener("click", () => {
+    mode = t.dataset.tab;
+    document.querySelectorAll("[data-tab]").forEach(x => x.setAttribute("aria-selected", x === t));
+    document.querySelectorAll("[data-panel]").forEach(p => p.hidden = p.dataset.panel !== mode);
+    showErr("");
+  }));
+  function takeFile(f) {
+    if (!f) return;
+    if (f.type !== "application/pdf") return showErr("That isn't a PDF. Try a PDF, or paste the text instead.");
+    if (f.size > 10 * 1024 * 1024) return showErr("That PDF is over 10 MB. Paste the text instead.");
+    const r = new FileReader();
+    r.onload = () => { pdfData = String(r.result).split(",")[1]; $("dropLabel").textContent = "✓ " + f.name; showErr(""); };
+    r.readAsDataURL(f);
+  }
+  $("file").addEventListener("change", e => takeFile(e.target.files[0]));
+  const drop = $("drop");
+  ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", e => takeFile(e.dataTransfer.files[0]));
+  $("go").addEventListener("click", run);
+  $("addForm").addEventListener("submit", e => { e.preventDefault(); addBook($("addInput").value); $("addInput").value = ""; });
+  $("list").addEventListener("click", e => {
+    const id = e.target.dataset && e.target.dataset.fix; if (!id) return;
+    const box = document.querySelector(`[data-fixbox="${id}"]`);
+    box.innerHTML = ` <input aria-label="New ISBN" inputmode="numeric" style="min-height:36px;border:2px solid var(--line);border-radius:8px;padding:0 8px;font:inherit;background:var(--card);color:var(--ink);width:170px" placeholder="ISBN from the syllabus">`;
+    const inp = box.querySelector("input"); inp.focus();
+    inp.addEventListener("keydown", async ev => {
+      if (ev.key !== "Enter") return;
+      if (!validIsbn(inp.value)) { inp.style.borderColor = "var(--acc)"; return; }
+      const b = books.find(x => x.id == id);
+      Object.assign(b, { isbn: to13(inp.value), title: "", authors: "", cover: "", guessed: false, done: false, opts: [], best: null });
+      rerender(b); await enrich(b); rerender(b);
+    });
+  });
+  $("sample").addEventListener("click", () => {
+    document.querySelector('[data-tab="paste"]').click();
+    $("text").value = `ECON 101: Principles of Economics, Spring 2027
+Prof. R. Alvarez, MWF 10:00-10:50
+
+Required text: Principles of Economics 3e, by Greenlaw, Shapiro and MacDonald (OpenStax). Free online.
+
+ENG 210: The American Novel
+Required books (any edition is fine):
+- F. Scott Fitzgerald, The Great Gatsby (Scribner) ISBN 9780743273565
+- Toni Morrison, Beloved (Vintage)
+
+BIO 150: Introductory Biology
+Required: Campbell Biology, 12th edition, Urry et al. ISBN 978-0-13-518874-3
+You will also need a Mastering Biology access code for weekly homework.
+Recommended: a lab notebook.`;
+    $("text").focus();
+  });
+  if (location.hash === "#sample") $("sample").click();
+})();
