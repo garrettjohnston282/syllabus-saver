@@ -1,0 +1,221 @@
+/*
+ * Syllabus Saver helper (Cloudflare Worker).
+ *
+ * The web page can't hold secret keys, because anyone can read a page's code.
+ * This small server holds them instead. It does three jobs:
+ *   POST /extract  -> reads a syllabus (text or PDF) with Claude and returns the required books
+ *   GET  /lookup   -> looks a book up on Google Books (ebook price, free copies, cover)
+ *   GET  /ebay     -> cheapest eBay listings for an ISBN, with your affiliate tag
+ *
+ * It is one file with no packages, so it can be pasted straight into the
+ * Cloudflare dashboard editor. Settings live in the Worker's "Variables and Secrets":
+ *   ANTHROPIC_API_KEY   (secret, required for /extract)
+ *   ALLOWED_ORIGINS     (comma list, e.g. https://garrettjohnston282.github.io)
+ *   GOOGLE_BOOKS_KEY    (secret, optional; raises Google Books limits)
+ *   EBAY_CLIENT_ID, EBAY_CLIENT_SECRET, EBAY_CAMPAIGN_ID  (optional; turns on live eBay prices)
+ */
+
+const MODEL = "claude-haiku-5-5";
+const MAX_TEXT_CHARS = 120000;
+const MAX_PDF_BYTES = 10 * 1024 * 1024;
+
+const OPENSTAX = [
+  "biology-2e", "concepts-biology", "anatomy-and-physiology-2e", "microbiology",
+  "chemistry-2e", "chemistry-atoms-first-2e", "organic-chemistry",
+  "college-physics-2e", "university-physics-volume-1", "university-physics-volume-2",
+  "university-physics-volume-3", "astronomy-2e",
+  "calculus-volume-1", "calculus-volume-2", "calculus-volume-3", "precalculus-2e",
+  "college-algebra-2e", "algebra-and-trigonometry-2e", "elementary-algebra-2e",
+  "intermediate-algebra-2e", "prealgebra-2e", "introductory-statistics-2e", "statistics",
+  "principles-economics-3e", "principles-microeconomics-3e", "principles-macroeconomics-3e",
+  "psychology-2e", "introduction-sociology-3e", "american-government-3e", "us-history",
+  "world-history-volume-1", "world-history-volume-2", "introduction-philosophy",
+  "introduction-political-science", "principles-financial-accounting",
+  "principles-managerial-accounting", "introduction-business", "principles-management",
+  "principles-marketing", "entrepreneurship", "business-ethics", "writing-guide",
+  "lifespan-development", "introduction-anthropology", "nutrition"
+];
+
+const BOOK_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["books"],
+  properties: {
+    books: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["course", "title", "authors", "edition", "isbn", "status", "access_code", "subject", "openstax_slug", "openstax_exact", "note"],
+        properties: {
+          course: { type: "string", description: "Course code and short name this book is for, e.g. 'BIO 150: Introductory Biology'. Empty if not shown." },
+          title: { type: "string" },
+          authors: { type: "string", description: "Comma separated last names or full names, empty if not given" },
+          edition: { type: "string", description: "e.g. '12th', empty if not given" },
+          isbn: { type: "string", description: "ISBN-13 or ISBN-10 digits only, exactly as printed in the syllabus. Empty if the syllabus does not print one. Never invent one." },
+          status: { type: "string", enum: ["required", "recommended", "optional"] },
+          access_code: { type: "boolean", description: "True if the syllabus says an online access code / homework platform (e.g. MyLab, Connect, WebAssign) is needed" },
+          subject: { type: "string", description: "Short subject, e.g. 'Biology', 'Microeconomics'" },
+          openstax_slug: { type: "string", enum: ["", ...OPENSTAX], description: "If this book IS an OpenStax book, or a free OpenStax book covers the same intro course closely, its slug. Otherwise empty." },
+          openstax_exact: { type: "boolean", description: "True only if the required book itself is the OpenStax book (so it is free). False if OpenStax is just a similar alternative." },
+          note: { type: "string", description: "One short useful note from the syllabus, e.g. 'older editions OK', 'chapters 1-6 only'. Empty if none." }
+        }
+      }
+    }
+  }
+};
+
+const SYSTEM = `You read college course syllabi and list the books and course materials students must get.
+Rules:
+- Include textbooks, novels, workbooks, lab manuals, course packs and access codes. Skip articles the professor posts, websites, and hardware like calculators.
+- Copy title, authors, edition and ISBN exactly as printed. If no ISBN is printed, leave isbn empty. Never guess an ISBN.
+- Mark each item required, recommended or optional, following the syllabus wording.
+- openstax_slug: set it when the item is an OpenStax book, or when it is a standard intro textbook and a free OpenStax book covers the same course closely. Leave it empty for literature, specialized or advanced books.
+- A paste can hold several courses. Tag each book with its course.
+- If the text is not a syllabus or lists no books, return an empty books list.`;
+
+export default {
+  async fetch(request, env) {
+    const cors = corsHeaders(request, env);
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+    const url = new URL(request.url);
+    try {
+      if (url.pathname === "/extract" && request.method === "POST") return await extract(request, env, cors);
+      if (url.pathname === "/lookup" && request.method === "GET") return await lookup(url, env, cors);
+      if (url.pathname === "/ebay" && request.method === "GET") return await ebay(url, env, cors);
+      if (url.pathname === "/" || url.pathname === "/health") {
+        return json({ ok: true, ai: !!env.ANTHROPIC_API_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET) }, 200, cors);
+      }
+      return json({ error: "Not found" }, 404, cors);
+    } catch (err) {
+      return json({ error: "Something went wrong on our side. Please try again." , detail: String(err && err.message || err) }, 500, cors);
+    }
+  }
+};
+
+function corsHeaders(request, env) {
+  const origin = request.headers.get("Origin") || "";
+  const allowed = (env.ALLOWED_ORIGINS || "").split(",").map(s => s.trim()).filter(Boolean);
+  const ok = allowed.length === 0 || allowed.includes(origin) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+  return {
+    "Access-Control-Allow-Origin": ok ? (origin || "*") : "null",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Max-Age": "86400",
+    "Vary": "Origin"
+  };
+}
+
+function json(data, status, cors, extra = {}) {
+  return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", ...cors, ...extra } });
+}
+
+function originAllowed(request, env) {
+  const allowed = (env.ALLOWED_ORIGINS || "").split(",").map(s => s.trim()).filter(Boolean);
+  if (allowed.length === 0) return true;
+  const origin = request.headers.get("Origin") || "";
+  return allowed.includes(origin) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+}
+
+async function extract(request, env, cors) {
+  if (!originAllowed(request, env)) return json({ error: "This site isn't allowed to use the helper." }, 403, cors);
+  if (!env.ANTHROPIC_API_KEY) return json({ error: "AI reading isn't switched on yet." }, 503, cors);
+
+  const body = await request.json().catch(() => null);
+  if (!body) return json({ error: "Send JSON with text or pdf." }, 400, cors);
+
+  const content = [];
+  if (body.pdf) {
+    const b64 = String(body.pdf).replace(/^data:[^,]+,/, "").replace(/\s/g, "");
+    if (b64.length * 0.75 > MAX_PDF_BYTES) return json({ error: "That PDF is too big. Try one under 10 MB, or paste the text." }, 413, cors);
+    content.push({ type: "document", source: { type: "base64", media_type: "application/pdf", data: b64 } });
+  }
+  const text = String(body.text || "").slice(0, MAX_TEXT_CHARS);
+  if (!body.pdf && text.trim().length < 20) return json({ error: "Paste a bit more of the syllabus so we can find the books." }, 400, cors);
+  content.push({ type: "text", text: text ? `Syllabus text:\n\n${text}` : "List the course materials in this syllabus." });
+
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-api-key": env.ANTHROPIC_API_KEY,
+      "anthropic-version": "2026-10-21"
+    },
+    body: JSON.stringify({
+      model: MODEL,
+      max_tokens: 8000,
+      system: SYSTEM,
+      output_config: { effort: "low", format: { type: "json_schema", schema: BOOK_SCHEMA } },
+      messages: [{ role: "user", content }]
+    })
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const status = res.status === 429 || res.status === 529 ? 503 : 502;
+    return json({ error: "Our book reader is busy right now. Please try again in a minute.", detail: data && data.error && data.error.message }, status, cors);
+  }
+  if (data.stop_reason === "refusal") return json({ error: "We couldn't read that one. Try pasting just the books section." }, 422, cors);
+  if (data.stop_reason === "max_tokens") return json({ error: "That syllabus is very long. Try pasting just the books section." }, 422, cors);
+
+  const out = (data.content || []).filter(b => b.type === "text").map(b => b.text).join("");
+  let parsed;
+  try { parsed = JSON.parse(out); } catch { return json({ error: "We couldn't read the books from that. Try pasting just the books section." }, 422, cors); }
+  parsed.books = (parsed.books || []).map(b => ({ ...b, isbn: String(b.isbn || "").replace(/[^0-9Xx]/g, "") }));
+  return json(parsed, 200, cors);
+}
+
+async function lookup(url, env, cors) {
+  const isbn = (url.searchParams.get("isbn") || "").replace(/[^0-9Xx]/g, "");
+  const q = (url.searchParams.get("q") || "").slice(0, 200);
+  if (!isbn && !q) return json({ error: "Give isbn or q" }, 400, cors);
+  const g = new URL("https://www.googleapis.com/books/v1/volumes");
+  g.searchParams.set("q", isbn ? `isbn:${isbn}` : q);
+  g.searchParams.set("maxResults", isbn ? "3" : "5");
+  g.searchParams.set("country", "US");
+  g.searchParams.set("printType", "books");
+  if (env.GOOGLE_BOOKS_KEY) g.searchParams.set("key", env.GOOGLE_BOOKS_KEY);
+  const res = await fetch(g, { cf: { cacheTtl: 86400, cacheEverything: true } });
+  const data = await res.json().catch(() => ({}));
+  return json(data, res.ok ? 200 : 502, cors, { "Cache-Control": "public, max-age=21600" });
+}
+
+let ebayToken = null;
+async function getEbayToken(env) {
+  if (ebayToken && ebayToken.exp > Date.now() + 60000) return ebayToken.value;
+  const res = await fetch("https://api.ebay.com/identity/v1/oauth2/token", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Authorization: "Basic " + btoa(`${env.EBAY_CLIENT_ID}:${env.EBAY_CLIENT_SECRET}`)
+    },
+    body: "grant_type=client_credentials&scope=" + encodeURIComponent("https://api.ebay.com/oauth/api_scope")
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error("eBay sign-in failed");
+  ebayToken = { value: data.access_token, exp: Date.now() + data.expires_in * 1000 };
+  return ebayToken.value;
+}
+
+async function ebay(url, env, cors) {
+  if (!env.EBAY_CLIENT_ID || !env.EBAY_CLIENT_SECRET) return json({ items: [], off: true }, 200, cors);
+  const isbn = (url.searchParams.get("isbn") || "").replace(/[^0-9Xx]/g, "");
+  if (!isbn) return json({ error: "Give isbn" }, 400, cors);
+  const token = await getEbayToken(env);
+  const s = new URL("https://api.ebay.com/buy/browse/v1/item_summary/search");
+  s.searchParams.set("gtin", isbn);
+  s.searchParams.set("filter", "buyingOptions:{FIXED_PRICE},deliveryCountry:US,priceCurrency:USD");
+  s.searchParams.set("sort", "price");
+  s.searchParams.set("limit", "6");
+  const headers = { Authorization: `Bearer ${token}`, "X-EBAY-C-MARKETPLACE-ID": "EBAY_US" };
+  if (env.EBAY_CAMPAIGN_ID) headers["X-EBAY-C-ENDUSERCTX"] = `affiliateCampaignId=${env.EBAY_CAMPAIGN_ID}`;
+  const res = await fetch(s, { headers });
+  const data = await res.json().catch(() => ({}));
+  const items = (data.itemSummaries || []).map(i => {
+    const price = parseFloat(i.price && i.price.value) || 0;
+    const ship = i.shippingOptions && i.shippingOptions[0] && i.shippingOptions[0].shippingCost
+      ? parseFloat(i.shippingOptions[0].shippingCost.value) || 0 : 0;
+    return { title: i.title, condition: i.condition || "", price, shipping: ship, total: +(price + ship).toFixed(2), url: i.itemAffiliateWebUrl || i.itemWebUrl };
+  }).sort((a, b) => a.total - b.total);
+  return json({ items }, 200, cors, { "Cache-Control": "public, max-age=3600" });
+}
