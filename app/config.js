@@ -2,7 +2,7 @@
 // Empty values are fine: links still work, they just don't earn a commission yet.
 window.SS_CONFIG = {
   // The address of your Cloudflare helper, e.g. "https://syllabus-saver.yourname.workers.dev"
-  workerUrl: "",
+  workerUrl: "https://syllabus-saver.garrettjohnston282.workers.dev",
 
   // Amazon Associates tracking ID, e.g. "syllabussaver-20"
   amazonTag: "",
