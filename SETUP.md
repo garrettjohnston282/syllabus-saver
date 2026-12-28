@@ -43,6 +43,15 @@ Apply to each one. Use https://garrettjohnston282.github.io/syllabus-saver/ as y
 
 Amazon closes new accounts that make no sales in their first 180 days, so share the app before you apply there.
 
+### Real rent and buy prices from BooksRun (do this first, about 5 minutes)
+This is what makes the app show actual dollar prices for rentals, used, new and ebooks.
+1. Sign up free at https://booksrun.com/affiliate. Use the website above.
+2. Once approved, find your **API key** in your BooksRun affiliate dashboard.
+3. In Cloudflare, open the `syllabus-saver` Worker, then **Settings**, then **Variables and Secrets**, then **+ Add**. Type `Secret`, name `BOOKSRUN_KEY`, and paste the key as the value. Click **Deploy**.
+4. Check https://syllabus-saver.garrettjohnston282.workers.dev/health. It should say `"booksrun":true`.
+
+Don't paste the key into chat. It works like a password.
+
 ### Live eBay prices (optional, after eBay Partner Network)
 1. Create a free developer account at https://developer.ebay.com and make a **Production** keyset.
 2. Add three more Worker variables: `EBAY_CLIENT_ID` (Secret), `EBAY_CLIENT_SECRET` (Secret), `EBAY_CAMPAIGN_ID` (Text).
