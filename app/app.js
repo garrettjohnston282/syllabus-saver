@@ -24,6 +24,15 @@
     for (let i = 0; i < 12; i++) t += +b[i] * (i % 2 ? 3 : 1);
     return b + ((10 - (t % 10)) % 10);
   }
+  function to10(s) {
+    s = clean(s);
+    if (s.length === 10) return s;
+    if (s.length !== 13 || !s.startsWith("978")) return "";
+    const b = s.slice(3, 12); let t = 0;
+    for (let i = 0; i < 9; i++) t += +b[i] * (10 - i);
+    const c = (11 - (t % 11)) % 11;
+    return b + (c === 10 ? "X" : c);
+  }
   function isbnsIn(text) {
     const found = new Set();
     (text.match(/(?:97[89][\s-]?)?(?:\d[\s-]?){9}[\dXx]/g) || []).forEach(m => { const c = clean(m); if (validIsbn(c)) found.add(to13(c)); });
@@ -34,8 +43,14 @@
   const wrap = (store, url) => (C.wrap && C.wrap[store]) ? C.wrap[store].replace("{url}", encodeURIComponent(url)) : url;
   const q = b => encodeURIComponent(b.isbn || [b.title, b.authors].filter(Boolean).join(" "));
   const links = {
-    amazon: b => `https://www.amazon.com/s?k=${q(b)}&i=stripbooks${C.amazonTag ? "&tag=" + encodeURIComponent(C.amazonTag) : ""}`,
-    ebay: b => `https://www.ebay.com/sch/i.html?_nkw=${q(b)}${C.ebayCampaignId ? `&mkcid=1&mkrid=711-53200-19255-0&siteid=0&campid=${encodeURIComponent(C.ebayCampaignId)}&toolid=10001&mkevt=1` : ""}`,
+    // Amazon: a book's Amazon ID is its ISBN-10, so this opens the exact edition (its page lists the cheapest used sellers).
+    amazon: b => {
+      const tag = C.amazonTag ? "tag=" + encodeURIComponent(C.amazonTag) : "";
+      const i10 = b.isbn && to10(b.isbn);
+      return i10 ? `https://www.amazon.com/dp/${i10}${tag ? "?" + tag : ""}` : `https://www.amazon.com/s?k=${q(b)}&i=stripbooks${tag ? "&" + tag : ""}`;
+    },
+    // eBay: _sop=15 sorts by price + shipping, lowest first
+    ebay: b => `https://www.ebay.com/sch/i.html?_nkw=${q(b)}&_sop=15${C.ebayCampaignId ? `&mkcid=1&mkrid=711-53200-19255-0&siteid=0&campid=${encodeURIComponent(C.ebayCampaignId)}&toolid=10001&mkevt=1` : ""}`,
     abebooks: b => wrap("abebooks", b.isbn ? `https://www.abebooks.com/servlet/SearchResults?isbn=${b.isbn}&sortby=17` : `https://www.abebooks.com/servlet/SearchResults?kn=${q(b)}&sortby=17`),
     thriftbooks: b => wrap("thriftbooks", `https://www.thriftbooks.com/browse/?b.search=${q(b)}`),
     ecampus: b => b.isbn ? wrap("ecampus", `https://www.ecampus.com/book/bk/${b.isbn}`) : null,
@@ -60,9 +75,9 @@
     const u = b.isbn ? base + "isbn=" + b.isbn : base + new URLSearchParams({ title: b.title, ...(b.authors ? { author: b.authors.split(",")[0] } : {}) });
     try { return (await timeout(getJSON(u))).docs || []; } catch { return []; }
   }
-  async function ebayItems(isbn) {
+  async function livePrices(isbn) {
     if (!API || !isbn) return [];
-    try { return (await timeout(getJSON(`${API}/ebay?isbn=${isbn}`))).items || []; } catch { return []; }
+    try { return (await timeout(getJSON(`${API}/prices?isbn=${isbn}`), 12000)).offers || []; } catch { return []; }
   }
 
   // Find an ISBN when the syllabus didn't print one
@@ -81,7 +96,7 @@
   async function enrich(b) {
     if (!b.isbn && b.title) { b.isbn = await findIsbn(b); b.guessed = !!b.isbn; }
     if (b.isbn) b.isbn = to13(b.isbn);
-    const [g, ol, eb] = await Promise.all([b.isbn ? google("isbn=" + b.isbn) : Promise.resolve([]), openLibrary(b), ebayItems(b.isbn)]);
+    const [g, ol, live] = await Promise.all([b.isbn ? google("isbn=" + b.isbn) : Promise.resolve([]), openLibrary(b), livePrices(b.isbn)]);
     const opts = [];
     const vi = g[0] && g[0].volumeInfo;
     if (vi) {
@@ -106,23 +121,31 @@
     if (old && old.ebook_access === "borrowable") opts.push({ kind: "free", k: "Borrow free", v: "Borrow the ebook on Open Library", price: 0, url: `https://openlibrary.org${old.key}`, exact: true });
 
     // 2. Library
-    opts.push({ kind: "library", k: "Library", v: "Find a library copy near you", price: null, url: links.library(b) });
+    opts.push({ kind: "library", k: "Borrow", v: "From a library near you", price: 0, sub: "if it's on the shelf", url: links.library(b) });
 
-    // 3. Priced options we can see right now
+    // 3. Live prices: rent, used, new, ebook
+    const KIND = { rent: "Rent", used: "Buy used", new: "Buy new", ebook: "Ebook" };
+    live.forEach(o => opts.push({ kind: o.kind, k: KIND[o.kind] || o.label, v: `${o.store}${o.label && !/^(used|new|ebook)$/i.test(o.label) ? " · " + o.label.replace(/^(Used|New),?\s*/i, "") : ""}`, price: o.total, sub: o.shipping ? "with shipping" : o.kind === "ebook" ? "instant" : "free shipping", url: o.url }));
     const ebook = g.map(i => i.saleInfo || {}).find(s => s.saleability === "FOR_SALE" && s.retailPrice);
-    if (ebook) opts.push({ kind: "ebook", k: "Ebook", v: "Google Play Books", price: ebook.retailPrice.amount, url: ebook.buyLink });
-    if (eb.length) { const e = eb[0]; opts.push({ kind: "used", k: e.condition && /new/i.test(e.condition) ? "New" : "Used", v: `eBay${e.condition ? ", " + e.condition.toLowerCase() : ""}`, price: e.total, sub: e.shipping ? "incl. shipping" : "free shipping", url: e.url }); }
+    if (ebook) opts.push({ kind: "ebook", k: "Ebook", v: "Google Play Books", price: ebook.retailPrice.amount, sub: "instant", url: ebook.buyLink });
 
-    // 4. Stores to compare (rent, used, new)
-    opts.push({ kind: "store", k: "Rent, used or new", v: "Amazon", price: null, url: links.amazon(b) });
-    opts.push({ kind: "store", k: "Used, lowest total price first", v: "AbeBooks", price: null, url: links.abebooks(b) });
-    opts.push({ kind: "store", k: "Used", v: "ThriftBooks", price: null, url: links.thriftbooks(b) });
-    const ec = links.ecampus(b); if (ec) opts.push({ kind: "store", k: "Rent or buy", v: "eCampus", price: null, url: ec });
-    if (!eb.length) opts.push({ kind: "store", k: "Used", v: "eBay", price: null, url: links.ebay(b) });
+    // 4. Stores without a public price feed: small links to compare
+    b.more = [
+      { v: "Amazon", url: links.amazon(b) },
+      { v: "AbeBooks", url: links.abebooks(b) },
+      // ThriftBooks search jumps to its own default edition, so only offer it when any edition is fine
+      ...(!b.edition || /any edition/i.test(b.note || "") ? [{ v: "ThriftBooks", url: links.thriftbooks(b) }] : []),
+      ...(links.ecampus(b) ? [{ v: "eCampus", url: links.ecampus(b) }] : []),
+      ...(live.some(o => o.store === "eBay") ? [] : [{ v: "eBay", url: links.ebay(b) }])
+    ];
+    // Sort: free first, then cheapest
+    const order = { free: 0, library: 1 };
+    opts.sort((a, z) => (order[a.kind] ?? 2) - (order[z.kind] ?? 2) || (a.kind in order ? 0 : a.price - z.price));
 
     const exactFree = opts.find(o => o.kind === "free" && o.exact);
-    const priced = opts.filter(o => typeof o.price === "number" && o.price > 0).sort((a, z) => a.price - z.price);
+    const priced = opts.filter(o => o.kind !== "library" && typeof o.price === "number" && o.price > 0).sort((a, z) => a.price - z.price);
     b.best = exactFree || priced[0] || opts.find(o => o.kind === "free") || null;
+    b.priced = priced.length;
     b.opts = opts;
     b.done = true;
     return b;
@@ -138,11 +161,12 @@
     ].join("");
     const meta = [b.authors, b.edition && `${b.edition.replace(/\s*ed(ition)?\.?$/i, "")} edition`, b.isbn && `ISBN ${b.isbn}`].filter(Boolean).map(esc).join(" · ");
     const best = !b.done ? `<div class="best"><span class="what">Checking prices…</span></div>`
-      : b.best ? `<div class="best"><b>Best pick</b><span class="what">${esc(b.best.v)}</span><span class="price">${b.best.price === 0 ? "Free" : money(b.best.price)}</span></div>`
-      : `<div class="best"><b>Compare</b><span class="what">Tap a store below to see today's price</span></div>`;
-    const opts = (b.opts || []).map(o => `<li><a href="${esc(o.url)}" target="_blank" rel="noopener sponsored"><span><span class="k">${esc(o.k)}</span><span class="v">${esc(o.v)}</span></span><span class="p ${o.price === 0 ? "free" : ""}">${o.price === 0 ? "Free" : typeof o.price === "number" ? money(o.price) + (o.sub ? `<small>${esc(o.sub)}</small>` : "") : "See price →"}</span></a></li>`).join("");
+      : b.best ? `<div class="best"><b>Best pick</b><span class="what">${b.best.price > 0 ? esc(b.best.k) + " · " : ""}${esc(b.best.v)}</span><span class="price">${b.best.price === 0 ? "Free" : money(b.best.price)}</span></div>`
+      : `<div class="best"><b>No live price yet</b><span class="what">Try the library first, or compare the stores below</span></div>`;
+    const opts = (b.opts || []).map(o => `<li><a href="${esc(o.url)}" target="_blank" rel="noopener sponsored"><span><span class="k">${esc(o.k)}</span><span class="v">${esc(o.v)}</span></span><span class="p ${o.price === 0 ? "free" : ""}">${o.price === 0 ? "Free" : money(o.price)}${o.sub ? `<small>${esc(o.sub)}</small>` : ""}</span></a></li>`).join("");
+    const more = (b.more || []).length ? `<div class="more"><span>Also compare:</span>${b.more.map(m => `<a href="${esc(m.url)}" target="_blank" rel="noopener sponsored">${esc(m.v)}</a>`).join("")}</div>` : "";
     const fix = b.done ? `<div class="isbnfix">${b.guessed ? "We matched this edition ourselves, so double-check it. " : ""}${b.isbn ? "Wrong book or edition? " : "No ISBN found. "}<button type="button" data-fix="${b.id}">${b.isbn ? "Change ISBN" : "Add ISBN"}</button><span data-fixbox="${b.id}"></span></div>` : "";
-    return `<article class="book" id="b${b.id}"><div class="cover">${b.cover ? `<img src="${esc(b.cover)}" alt="" loading="lazy" onerror="this.remove()">` : ""}${b.cover ? "" : initials}</div><div><h3>${esc(b.title || "Book " + b.isbn)}</h3><div class="meta">${meta}</div><div class="pills">${pills}</div>${b.note ? `<div class="note">${esc(b.note)}</div>` : ""}${best}<ul class="opts">${opts}</ul>${fix}</div></article>`;
+    return `<article class="book" id="b${b.id}"><div class="cover">${b.cover ? `<img src="${esc(b.cover)}" alt="" loading="lazy" onerror="this.remove()">` : ""}${b.cover ? "" : initials}</div><div><h3>${esc(b.title || "Book " + b.isbn)}</h3><div class="meta">${meta}</div><div class="pills">${pills}</div>${b.note ? `<div class="note">${esc(b.note)}</div>` : ""}${best}<ul class="opts">${opts}</ul>${more}${fix}</div></article>`;
   }
 
   function renderAll(courses) {
