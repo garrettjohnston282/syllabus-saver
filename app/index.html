@@ -123,6 +123,16 @@ footer{padding:24px 0;font-size:14px;color:var(--muted);text-align:center;border
 .borrow .opts{margin-top:8px}
 .best.none{background:var(--soft)}
 .best.none b{color:var(--muted)}
+.found{margin-top:12px;background:var(--free-bg);border-radius:14px;padding:12px 14px}
+.fhead{display:flex;align-items:center;gap:8px}
+.fhead b{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--free)}
+.tick{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--free);color:#fff;font-size:13px;font-weight:700}
+.facts{margin:8px 0 0;padding:0 0 0 30px;display:grid;gap:3px;font-weight:600}
+.facts li::marker{color:var(--free)}
+.stores{margin-top:10px}
+.stores .sl{display:block;font-size:13px;color:var(--muted);margin-bottom:6px}
+.stores a{display:inline-flex;align-items:center;gap:6px;margin:0 6px 6px 0;padding:8px 14px;border:1px solid var(--line);border-radius:999px;background:var(--card);color:var(--ink);font-weight:700;text-decoration:none;font-size:14px;transition:border-color .15s}
+.stores a:hover{border-color:var(--acc);color:var(--acc-ink)}
 .more{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin-top:10px;font-size:14px;color:var(--muted)}
 .more a{color:var(--acc-ink);font-weight:700;text-decoration:none;border-bottom:1px solid currentColor}
 .assure{list-style:none;display:flex;flex-wrap:wrap;gap:6px 16px;justify-content:center;padding:0;margin:12px 0 0;color:var(--muted);font-size:14px;font-weight:500}.assure li::before{content:"✓";color:var(--free);font-weight:700;margin-right:6px}
@@ -175,7 +185,7 @@ footer{padding:24px 0;font-size:14px;color:var(--muted);text-align:center;border
     <div class="sum">
       <div><span class="big" id="nBooks">0</span><span>books found</span></div>
       <div><span class="big" id="nFree">0</span><span>with a free option</span></div>
-      <div><span class="big" id="lowTotal">$0</span><span>lowest prices we found</span></div>
+      <div><span class="big" id="lowTotal">$0</span><span id="lowLabel">lowest prices we found</span></div>
     </div>
     <div class="fmt" role="radiogroup" aria-label="Which kind of copy do you want?">
       <span>I want it</span>

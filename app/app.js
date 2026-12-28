@@ -163,6 +163,8 @@
     return b;
   }
 
+  const reserve = b => /reserve/i.test(b.note || "");
+
   // ---------- rendering ----------
   function card(b) {
     view(b);
@@ -175,11 +177,18 @@
     const meta = [b.authors, b.edition && `${b.edition.replace(/\s*ed(ition)?\.?$/i, "")} edition`, b.isbn && `ISBN ${b.isbn}`].filter(Boolean).map(esc).join(" · ");
     const best = !b.done ? `<div class="best"><span class="what">Checking prices…</span></div>`
       : b.best ? `<div class="best"><b>Best pick</b><span class="what">${b.best.price > 0 ? esc(b.best.k) + " · " : ""}${esc(b.best.v)}</span><span class="price">${b.best.price === 0 ? "Free" : money(b.best.price)}</span></div>`
-      : `<div class="best none"><b>No live price yet</b><span class="what">${b.hidden ? `Switch to "Either" to see ${b.hidden === 1 ? "1 more option" : b.hidden + " more options"}, or compare the stores below` : "Compare the stores below"}</span></div>`;
+      : `<div class="found"><div class="fhead"><span class="tick">✓</span><b>We found this book</b></div><ul class="facts">${[
+          b.isbn ? `${b.guessed ? "Best-match" : "Exact"} edition, ISBN ${esc(b.isbn)}` : "Matched by title. Add the ISBN for an exact match",
+          `Ready to compare at ${(b.more || []).length} trusted stores`,
+          reserve(b) ? "On reserve at your campus library" : "",
+          b.hidden ? `${b.hidden} more ${b.hidden === 1 ? "option" : "options"} under "Either"` : ""
+        ].filter(Boolean).map(f => `<li>${f}</li>`).join("")}</ul></div>`;
     const row = o => `<li><a href="${esc(o.url)}" target="_blank" rel="noopener sponsored"><span><span class="k">${esc(o.k)}</span><span class="v">${esc(o.v)}</span></span><span class="p ${o.price === 0 ? "free" : ""}">${o.price === 0 ? "Free" : money(o.price)}${o.sub ? `<small>${esc(o.sub)}</small>` : ""}</span></a></li>`;
     const opts = b.buy.map(row).join("");
-    const borrow = b.borrow.length ? `<details class="borrow"><summary>Or borrow it free <span>(you give it back)</span></summary><ul class="opts">${b.borrow.map(row).join("")}</ul></details>` : "";
-    const more = (b.more || []).length ? `<div class="more"><span>Also compare:</span>${b.more.map(m => `<a href="${esc(m.url)}" target="_blank" rel="noopener sponsored">${esc(m.v)}</a>`).join("")}</div>` : "";
+    const borrow = b.borrow.length ? `<details class="borrow"${!b.best && reserve(b) ? " open" : ""}><summary>Or borrow it free <span>(you give it back)</span></summary><ul class="opts">${b.borrow.map(row).join("")}</ul></details>` : "";
+    const more = !(b.more || []).length ? "" : b.best
+      ? `<div class="more"><span>Also compare:</span>${b.more.map(m => `<a href="${esc(m.url)}" target="_blank" rel="noopener sponsored">${esc(m.v)}</a>`).join("")}</div>`
+      : `<div class="stores"><span class="sl">Check today's price at:</span>${b.more.map(m => `<a href="${esc(m.url)}" target="_blank" rel="noopener sponsored">${esc(m.v)} <span aria-hidden="true">→</span></a>`).join("")}</div>`;
     const fix = b.done ? `<div class="isbnfix">${b.guessed ? "We matched this edition ourselves, so double-check it. " : ""}${b.isbn ? "Wrong book or edition? " : "No ISBN found. "}<button type="button" data-fix="${b.id}">${b.isbn ? "Change ISBN" : "Add ISBN"}</button><span data-fixbox="${b.id}"></span></div>` : "";
     return `<article class="book" id="b${b.id}"><div class="cover">${b.cover ? `<img src="${esc(b.cover)}" alt="" loading="lazy" onerror="this.remove()">` : ""}${b.cover ? "" : initials}</div><div><h3>${esc(b.title || "Book " + b.isbn)}</h3><div class="meta">${meta}</div><div class="pills">${pills}</div>${b.note ? `<div class="note">${esc(b.note)}</div>` : ""}${best}${opts ? `<ul class="opts">${opts}</ul>` : ""}${more}${borrow}${fix}</div></article>`;
   }
@@ -210,7 +219,10 @@
     countUp($("nFree"), books.filter(b => b.opts && b.opts.some(o => o.kind === "free")).length, n => Math.round(n));
     let total = 0, unknown = false;
     req.forEach(b => { if (b.best && typeof b.best.price === "number") total += b.best.price; else unknown = true; });
-    countUp($("lowTotal"), total, n => "$" + Math.round(n) + (unknown && books.every(b => b.done) ? "+" : ""));
+    const anyPrice = books.some(b => b.best);
+    $("lowLabel").textContent = anyPrice ? "lowest prices we found" : "stores to compare per book";
+    if (anyPrice || !books.every(b => b.done)) countUp($("lowTotal"), total, n => "$" + Math.round(n) + (unknown && books.every(b => b.done) ? "+" : ""));
+    else countUp($("lowTotal"), Math.max(0, ...books.map(b => (b.more || []).length)), n => Math.round(n));
   }
 
   // ---------- main flow ----------
