@@ -6,6 +6,7 @@
  *   POST /extract  -> reads a syllabus (text, PDF or photos) with Claude and returns the required books
  *   GET  /lookup   -> looks a book up on Google Books (ebook price, free copies, cover)
  *   GET  /ebay     -> cheapest eBay listings for an ISBN, with your affiliate tag
+ *   GET  /prices   -> every live price we can get for an ISBN (BooksRun rent/used/new/ebook + eBay)
  *
  * It is one file with no packages, so it can be pasted straight into the
  * Cloudflare dashboard editor. Settings live in the Worker's "Variables and Secrets":
@@ -14,6 +15,7 @@
  *   ALLOWED_ORIGINS     (comma list, e.g. https://garrettjohnston282.github.io)
  *   GOOGLE_BOOKS_KEY    (secret, optional; raises Google Books limits)
  *   EBAY_CLIENT_ID, EBAY_CLIENT_SECRET, EBAY_CAMPAIGN_ID  (optional; turns on live eBay prices)
+ *   BOOKSRUN_KEY        (secret, optional; from the BooksRun affiliate program, turns on live rent/used/new prices)
  */
 
 const MODEL = "claude-haiku-5-5";
@@ -44,12 +46,14 @@ const OPENSTAX = [
   "college-algebra-2e", "algebra-and-trigonometry-2e", "elementary-algebra-2e",
   "intermediate-algebra-2e", "prealgebra-2e", "introductory-statistics-2e", "statistics",
   "principles-economics-3e", "principles-microeconomics-3e", "principles-macroeconomics-3e",
-  "psychology-2e", "introduction-sociology-3e", "american-government-3e", "us-history",
+  "psychology-2e", "introduction-sociology-3e", "american-government-4e", "us-history",
   "world-history-volume-1", "world-history-volume-2", "introduction-philosophy",
   "introduction-political-science", "principles-financial-accounting",
-  "principles-managerial-accounting", "introduction-business", "principles-management",
+  "principles-managerial-accounting", "introduction-business-2e", "principles-management",
   "principles-marketing", "entrepreneurship", "business-ethics", "writing-guide",
-  "lifespan-development", "introduction-anthropology", "nutrition"
+  "lifespan-development", "introduction-anthropology", "nutrition", "introduction-computer-science",
+  "introduction-python-programming", "principles-data-science", "principles-finance-2e", "organizational-behavior",
+  "college-success", "contemporary-mathematics", "introductory-business-statistics-2e", "introduction-behavioral-neuroscience"
 ];
 
 const BOOK_SCHEMA = {
@@ -100,8 +104,9 @@ export default {
       if (url.pathname === "/extract" && request.method === "POST") return await extract(request, env, cors);
       if (url.pathname === "/lookup" && request.method === "GET") return await lookup(url, env, cors);
       if (url.pathname === "/ebay" && request.method === "GET") return await ebay(url, env, cors);
+      if (url.pathname === "/prices" && request.method === "GET") return await prices(url, env, cors);
       if (url.pathname === "/" || url.pathname === "/health") {
-        return json({ ok: true, ai: !!env.ANTHROPIC_API_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET) }, 200, cors);
+        return json({ ok: true, ai: !!env.ANTHROPIC_API_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET), booksrun: !!env.BOOKSRUN_KEY }, 200, cors);
       }
       return json({ error: "Not found" }, 404, cors);
     } catch (err) {
@@ -231,6 +236,11 @@ async function ebay(url, env, cors) {
   if (!env.EBAY_CLIENT_ID || !env.EBAY_CLIENT_SECRET) return json({ items: [], off: true }, 200, cors);
   const isbn = (url.searchParams.get("isbn") || "").replace(/[^0-9Xx]/g, "");
   if (!isbn) return json({ error: "Give isbn" }, 400, cors);
+  return json({ items: await ebayItems(isbn, env) }, 200, cors, { "Cache-Control": "public, max-age=3600" });
+}
+
+async function ebayItems(isbn, env) {
+  if (!env.EBAY_CLIENT_ID || !env.EBAY_CLIENT_SECRET) return [];
   const token = await getEbayToken(env);
   const s = new URL("https://api.ebay.com/buy/browse/v1/item_summary/search");
   s.searchParams.set("gtin", isbn);
@@ -246,6 +256,59 @@ async function ebay(url, env, cors) {
     const ship = i.shippingOptions && i.shippingOptions[0] && i.shippingOptions[0].shippingCost
       ? parseFloat(i.shippingOptions[0].shippingCost.value) || 0 : 0;
     return { title: i.title, condition: i.condition || "", price, shipping: ship, total: +(price + ship).toFixed(2), url: i.itemAffiliateWebUrl || i.itemWebUrl };
-  }).sort((a, b) => a.total - b.total);
-  return json({ items }, 200, cors, { "Cache-Control": "public, max-age=3600" });
+  }).filter(i => i.total > 0).sort((a, b) => a.total - b.total);
+  return items;
+}
+
+const num = v => { const n = parseFloat(v); return Number.isFinite(n) && n > 0 ? n : null; };
+const money2 = n => Math.round(n * 100) / 100;
+
+async function booksrunOffers(isbn, env) {
+  if (!env.BOOKSRUN_KEY) return [];
+  const res = await fetch(`https://booksrun.com/api/v3/price/buy/${isbn}?key=${encodeURIComponent(env.BOOKSRUN_KEY)}`, { cf: { cacheTtl: 3600, cacheEverything: true } });
+  const data = await res.json().catch(() => ({}));
+  const o = data && data.result && data.result.offers;
+  if (!o) return [];
+  const out = [];
+  const add = (kind, label, price, shipping, url, note = "") => {
+    const p = num(price); if (!p || !url) return;
+    const sh = num(shipping) || 0;
+    out.push({ store: "BooksRun", kind, label, price: money2(p), shipping: money2(sh), total: money2(p + sh), url, note });
+  };
+  const br = o.booksrun || {};
+  const brShip = br.shipping;
+  if (br.used && typeof br.used === "object") add("used", "Used", br.used.price, brShip, br.used.cart_url);
+  if (br.new && typeof br.new === "object") add("new", "New", br.new.price, brShip, br.new.cart_url);
+  if (br.rent && typeof br.rent === "object") {
+    Object.entries(br.rent).forEach(([days, r]) => r && typeof r === "object" && add("rent", `Rent ${days} days`, r.price, brShip, r.cart_url, `${days}-day rental`));
+  }
+  if (br.ebook && typeof br.ebook === "object") {
+    Object.entries(br.ebook).forEach(([k, e]) => e && typeof e === "object" && add("ebook", k === "perpetual" ? "Ebook" : `Ebook rental ${k} days`, e.price, 0, e.cart_url));
+  }
+  (Array.isArray(o.marketplace) ? o.marketplace : []).forEach(m => {
+    if (m.used && typeof m.used === "object") add("used", `Used${m.used.condition ? ", " + String(m.used.condition).toLowerCase() : ""}`, m.used.price, m.shipping, m.used.cart_url, "Marketplace seller");
+    if (m.new && typeof m.new === "object") add("new", "New", m.new.price, m.shipping, m.new.cart_url, "Marketplace seller");
+  });
+  return out;
+}
+
+async function prices(url, env, cors) {
+  const isbn = (url.searchParams.get("isbn") || "").replace(/[^0-9Xx]/g, "");
+  if (!isbn) return json({ error: "Give isbn" }, 400, cors);
+  const [br, eb] = await Promise.all([
+    booksrunOffers(isbn, env).catch(() => []),
+    ebayItems(isbn, env).catch(() => [])
+  ]);
+  const ebOffers = eb.slice(0, 3).map(i => ({
+    store: "eBay", kind: /new/i.test(i.condition) && !/like new/i.test(i.condition) ? "new" : "used",
+    label: i.condition || "Used", price: i.price, shipping: i.shipping, total: i.total, url: i.url, note: ""
+  }));
+  // Keep the cheapest offer of each kind per store, so the list stays short and useful.
+  const best = {};
+  [...br, ...ebOffers].forEach(o => {
+    const k = o.store + ":" + (o.kind === "rent" ? "rent" : o.kind);
+    if (!best[k] || o.total < best[k].total) best[k] = o;
+  });
+  const offers = Object.values(best).sort((a, b) => a.total - b.total);
+  return json({ offers, sources: { booksrun: !!env.BOOKSRUN_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET) } }, 200, cors, { "Cache-Control": "public, max-age=1800" });
 }
