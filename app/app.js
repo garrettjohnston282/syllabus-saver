@@ -70,33 +70,111 @@
     const u = API ? `${API}/lookup?${params}` : `https://www.googleapis.com/books/v1/volumes?country=US&printType=books&maxResults=5&q=${encodeURIComponent(new URLSearchParams(params).get("isbn") ? "isbn:" + new URLSearchParams(params).get("isbn") : new URLSearchParams(params).get("q"))}`;
     try { return (await timeout(getJSON(u))).items || []; } catch { return []; }
   }
+  // Open Library asks for gentle use, so only three lookups run at once
+  let olBusy = 0; const olWait = [];
+  async function olJSON(url) {
+    if (olBusy >= 3) await new Promise(r => olWait.push(r));
+    olBusy++;
+    try { return await timeout(getJSON(url)); } finally { olBusy--; const n = olWait.shift(); if (n) n(); }
+  }
+  const norm = t => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim().replace(/^(the|a|an) /, "");
+  const mainTitle = t => String(t || "").split(/[:(]/)[0].trim();
+  const lastName = a => String(a || "").split(/,|;|&|\band\b|\bet al\b/i)[0].trim().split(/\s+/).pop() || "";
+  function sameBook(b, title, authors) {
+    const name = norm(lastName(b.authors));
+    if (name && authors && !norm(authors).includes(name)) return false;
+    return !!norm(b.title) && (norm(mainTitle(b.title)) === norm(mainTitle(title)) || norm(b.title) === norm(title));
+  }
+  const translator = b => ((b.authors || "").match(/\btrans(?:\.|lated|lator)?:?\s+(?:by\s+)?([^,;()]+)/i) || [])[1] || "";
+  // Finds the book itself (Open Library calls it a "work"), whichever edition it is
   async function openLibrary(b) {
-    const base = "https://openlibrary.org/search.json?fields=key,title,author_name,isbn,cover_i,ebook_access,ia,lending_identifier_s&limit=3&";
-    const u = b.isbn ? base + "isbn=" + b.isbn : base + new URLSearchParams({ title: b.title, ...(b.authors ? { author: b.authors.split(",")[0] } : {}) });
-    try { return (await timeout(getJSON(u))).docs || []; } catch { return []; }
+    const base = "https://openlibrary.org/search.json?fields=key,title,author_name,isbn,cover_i,ebook_access&limit=5&";
+    if (b.isbn && !b.guessed) {
+      try { const d = (await olJSON(base + "isbn=" + b.isbn)).docs || []; if (d.length) return d[0]; } catch {}
+    }
+    if (!b.title) return null;
+    const name = lastName(b.authors);
+    const tr = norm(lastName(translator(b)));
+    for (const query of [name && { title: mainTitle(b.title), author: name }, { title: mainTitle(b.title) }].filter(Boolean)) {
+      try {
+        // When Open Library already matched the author, trust it: it knows other spellings, such as Homer in Greek
+        const hits = ((await olJSON(base + new URLSearchParams(query))).docs || []).filter(d => sameBook(b, d.title, query.author ? "" : (d.author_name || []).join(" ")));
+        const hit = tr && hits.find(d => norm((d.author_name || []).join(" ")).includes(tr)) || hits[0];
+        if (hit) return hit;
+      } catch {}
+    }
+    return null;
   }
-  async function livePrices(isbn) {
-    if (!API || !isbn) return [];
-    try { return (await timeout(getJSON(`${API}/prices?isbn=${isbn}`, { cache: "no-store" }), 12000)).offers || []; } catch { return []; }
+  // Every English print edition of the book, most likely to be on sale first
+  async function editions(b, work) {
+    if (!work || !work.key) return [];
+    const ok = x => /^(978[01]|979[8])\d{9}$/.test(x);
+    let list = [];
+    try { list = (await olJSON(`https://openlibrary.org${work.key}/editions.json?limit=200`)).entries || []; } catch {}
+    const num = (b.edition || "").match(/\d+/);
+    const out = [];
+    list.forEach(e => {
+      const isbn = [...(e.isbn_13 || []), ...(e.isbn_10 || []).map(to13)].map(clean).find(ok);
+      const langs = (e.languages || []).map(l => l.key);
+      const fmtName = String(e.physical_format || "");
+      if (!isbn || (langs.length && !langs.includes("/languages/eng")) || /audio|cassette|\bcd\b|mp3|e-?book|electronic|kindle|large print/i.test(fmtName)) return;
+      const year = +((String(e.publish_date || "").match(/\b(1[89]|20)\d\d\b/) || [])[0] || 0);
+      const pub = (e.publishers || []).join(" ");
+      const edText = `${e.edition_name || ""} ${e.title || ""} ${e.subtitle || ""}`;
+      const same = !!num && new RegExp(`\\b${num[0]}(st|nd|rd|th)?\\b`, "i").test(edText);
+      const other = !!num && !same && /\d/.test(e.edition_name || "");
+      const score = (same ? 10 : 0) + (pub && norm(b.note).includes(norm(pub)) ? 4 : 0) + ((e.covers || []).length ? 2 : 0) + (/paper/i.test(fmtName) ? 2 : 0) + (e.number_of_pages ? 1 : 0) + (year >= 1990 ? 1 : 0) - (/independently|createspace|lulu|kessinger|print on demand/i.test(pub) ? 5 : 0);
+      out.push({ isbn, year, same, other, score });
+    });
+    if (!out.length) (work.isbn || []).map(to13).filter(ok).forEach(isbn => out.push({ isbn, year: 0, same: false, score: 0 }));
+    // The same ISBN can be listed twice with reprint dates, so keep its first year
+    out.forEach(e => { const ys = out.filter(x => x.isbn === e.isbn && x.year).map(x => x.year); if (ys.length) e.year = Math.min(...ys); });
+    const seen = new Set();
+    return out.sort((x, y) => y.score - x.score || y.year - x.year).filter(e => !seen.has(e.isbn) && seen.add(e.isbn));
   }
-
-  // Find an ISBN when the syllabus didn't print one
-  async function findIsbn(b) {
-    const items = await google(new URLSearchParams({ q: `intitle:${b.title}${b.authors ? " inauthor:" + b.authors.split(",")[0] : ""}` }).toString());
-    const ed = (b.edition || "").match(/\d+/);
-    const pick = items.find(i => ed && new RegExp(`\\b${ed[0]}(st|nd|rd|th)?\\b`, "i").test((i.volumeInfo.title || "") + " " + (i.volumeInfo.subtitle || ""))) || items[0];
-    const id = pick && (pick.volumeInfo.industryIdentifiers || []).find(x => x.type === "ISBN_13") || pick && (pick.volumeInfo.industryIdentifiers || []).find(x => x.type === "ISBN_10");
-    if (id) return to13(id.identifier);
-    const docs = await openLibrary(b);
-    const isb = docs[0] && (docs[0].isbn || []).find(x => /^97[89]\d{10}$/.test(x));
-    return isb || "";
+  async function livePrices(params) {
+    if (!API) return [];
+    try { return (await timeout(getJSON(`${API}/prices?${new URLSearchParams(params)}`, { cache: "no-store" }), 20000)).offers || []; } catch { return []; }
   }
 
   // ---------- build each book's options ----------
   async function enrich(b) {
-    if (!b.isbn && b.title) { b.isbn = await findIsbn(b); b.guessed = !!b.isbn; }
     if (b.isbn) b.isbn = to13(b.isbn);
-    const [g, ol, live] = await Promise.all([b.isbn ? google("isbn=" + b.isbn) : Promise.resolve([]), openLibrary(b), livePrices(b.isbn)]);
+    const byIsbn = b.isbn && !b.guessed ? google("isbn=" + b.isbn) : Promise.resolve([]);
+    if (!b.title) {
+      const v = ((await byIsbn)[0] || {}).volumeInfo;
+      if (v) { b.title = v.title + (v.subtitle ? ": " + v.subtitle : ""); b.authors = b.authors || (v.authors || []).join(", "); }
+    }
+    const [g0, old] = await Promise.all([byIsbn, openLibrary(b)]);
+    if (old && !b.title) { b.title = old.title; b.authors = b.authors || (old.author_name || []).slice(0, 3).join(", "); }
+    const edNum = ((b.edition || "").match(/\d+/) || [])[0] || "";
+    const [gTitle, eds] = await Promise.all([
+      b.title ? google(new URLSearchParams({ q: `intitle:${mainTitle(b.title)}${lastName(b.authors) ? " inauthor:" + lastName(b.authors) : ""}` }).toString()) : [],
+      editions(b, old)
+    ]);
+    const says = v => !edNum || new RegExp(`\\b${edNum}(st|nd|rd|th)?\\b`, "i").test(`${v.title || ""} ${v.subtitle || ""}`);
+    const gSame = gTitle.filter(i => i.volumeInfo && sameBook(b, i.volumeInfo.title, (i.volumeInfo.authors || []).join(" ")));
+
+    // Which editions are right for the class? If the syllabus gave an ISBN or an edition, only that one. Otherwise any.
+    const printed = b.isbn && !b.guessed ? b.isbn : "";
+    const anyEdition = /any edition|older editions? (is |are )?(ok|fine)/i.test(b.note || "") || (!printed && !edNum && !translator(b));
+    if (!printed) {
+      const fromGoogle = gSame.filter(i => says(i.volumeInfo)).map(i => ((i.volumeInfo.industryIdentifiers || []).find(x => x.type === "ISBN_13") || {}).identifier).filter(Boolean);
+      fromGoogle.forEach(isbn => { if (!eds.some(e => e.isbn === isbn)) eds.push({ isbn, year: 0, same: !!edNum, score: 0 }); });
+    }
+    const right = [...new Set([printed, ...eds.filter(e => anyEdition || (!printed && e.same)).map(e => e.isbn)].filter(Boolean))].slice(0, 12);
+    // For a numbered textbook, leave out editions much older than the newest one
+    const newest = Math.max(0, ...eds.map(e => e.year));
+    const others = eds.filter(e => !right.includes(e.isbn) && !(edNum && e.year && e.year < newest - 12)).map(e => e.isbn).slice(0, 20);
+    const live = await livePrices({ isbn: right.join(","), alt: anyEdition ? "" : others.join(","), title: b.title || "", author: b.authors || "", edition: edNum });
+    if (!printed) {
+      // Point the store links at an edition that is really on sale
+      const sold = live.find(o => o.isbn && !o.alt && o.kind !== "ebook") || live.find(o => o.isbn && !o.alt);
+      b.isbn = (sold && sold.isbn) || right[0] || "";
+      b.guessed = !!b.isbn;
+    }
+    const yearOf = isbn => (eds.find(e => e.isbn === isbn) || {}).year || 0;
+    const g = [...g0, ...gSame.filter(i => says(i.volumeInfo))];
     const opts = [];
     const vi = g[0] && g[0].volumeInfo;
     if (vi) {
@@ -104,9 +182,7 @@
       if (!b.authors && vi.authors) b.authors = vi.authors.join(", ");
       b.cover = b.cover || (vi.imageLinks && (vi.imageLinks.thumbnail || vi.imageLinks.smallThumbnail) || "").replace("http:", "https:");
     }
-    const old = ol[0];
     if (old) {
-      if (!b.title) b.title = old.title;
       if (!b.authors && old.author_name) b.authors = old.author_name.slice(0, 3).join(", ");
       if (!b.cover && old.cover_i) b.cover = `https://covers.openlibrary.org/b/id/${old.cover_i}-M.jpg`;
     }
@@ -117,6 +193,8 @@
       const a = i.accessInfo || {}, s = i.saleInfo || {};
       if (s.saleability === "FREE" || a.accessViewStatus === "FULL_PUBLIC_DOMAIN") opts.push({ kind: "free", k: "Free ebook", v: "Read free on Google Books", price: 0, url: a.webReaderLink || i.volumeInfo.previewLink, exact: true });
     });
+    const freeSeen = opts.filter(o => o.v === "Read free on Google Books").slice(1);
+    freeSeen.forEach(o => opts.splice(opts.indexOf(o), 1));
     if (old && old.ebook_access === "public") opts.push({ kind: "free", k: "Free ebook", v: "Read free on Open Library", price: 0, url: `https://openlibrary.org${old.key}`, exact: true });
     if (old && old.ebook_access === "borrowable") opts.push({ kind: "borrow", k: "Borrow the ebook", v: "Open Library", price: 0, sub: "free, for 2 weeks", url: `https://openlibrary.org${old.key}` });
 
@@ -125,16 +203,26 @@
 
     // 3. Live prices: rent, used, new, ebook
     const KIND = { rent: "Rent", used: "Buy used", new: "Buy new", ebook: "Ebook" };
-    live.forEach(o => /rental/i.test(o.label || "") && o.kind === "ebook" ? opts.push({ kind: "ebook", k: "Rent the ebook", v: `${o.store} · ${(o.label.match(/\d+\s*days/i) || ["limited time"])[0]}`, price: o.total, sub: "instant", url: o.url }) : opts.push({ kind: o.kind, k: KIND[o.kind] || o.label, v: `${o.store}${o.label && !/^(used|new|ebook)$/i.test(o.label) ? " · " + o.label.replace(/^(Used|New),?\s*/i, "") : ""}`, price: o.total, sub: o.shipping ? "with shipping" : o.kind === "ebook" ? "instant" : "free shipping", url: o.url }));
-    const ebook = g.map(i => i.saleInfo || {}).find(s => s.saleability === "FOR_SALE" && s.retailPrice);
-    if (ebook) opts.push({ kind: "ebook", k: "Ebook", v: "Google Play Books", price: ebook.retailPrice.amount, sub: "instant", url: ebook.buyLink });
+    live.forEach(o => {
+      const rental = o.kind === "ebook" && /rental/i.test(o.label || "");
+      const detail = rental ? (o.label.match(/\d+\s*days/i) || ["limited time"])[0] : /^(used|new|ebook)$/i.test(o.label || "") ? "" : (o.label || "").replace(/^(Used|New|Rent),?\s*/i, "");
+      const year = o.isbn && o.isbn !== printed ? yearOf(o.isbn) : 0;
+      const known = printed || (eds.find(e => e.isbn === o.isbn) || {}).other;
+      const ed = o.alt ? (known ? `Different edition${year ? ` (${year})` : ""}. Ask your professor first` : `${year ? `${year} copy. ` : ""}Check it's the right edition`) : year ? `${year} edition` : "";
+      opts.push({ kind: o.kind, k: rental ? "Rent the ebook" : KIND[o.kind] || o.label, v: [o.store, detail].filter(Boolean).join(" · "), price: o.total, ed, alt: !!o.alt, short: !!o.short,
+        sub: o.short ? "under a semester" : o.shipping ? "with shipping" : o.kind === "ebook" ? "instant" : "free shipping", url: o.url });
+    });
+    const forSale = i => i.saleInfo && i.saleInfo.saleability === "FOR_SALE" && i.saleInfo.retailPrice;
+    const cheapest = list => list.filter(forSale).sort((x, y) => x.saleInfo.retailPrice.amount - y.saleInfo.retailPrice.amount)[0];
+    const play = cheapest(g), playAlt = !play && !opts.some(o => o.kind === "ebook") && cheapest(gSame);
+    if (play || playAlt) { const s = (play || playAlt).saleInfo; opts.push({ kind: "ebook", k: "Ebook", v: "Google Play Books", price: s.retailPrice.amount, sub: "instant", ed: playAlt ? "Check it's the right edition" : "", alt: !!playAlt, url: s.buyLink }); }
 
     // 4. Stores without a public price feed: small links to compare
     b.more = [
       { v: "Amazon", url: links.amazon(b) },
       { v: "AbeBooks", url: links.abebooks(b) },
       // ThriftBooks search jumps to its own default edition, so only offer it when any edition is fine
-      ...(!b.edition || /any edition/i.test(b.note || "") ? [{ v: "ThriftBooks", url: links.thriftbooks(b) }] : []),
+      ...(anyEdition ? [{ v: "ThriftBooks", url: links.thriftbooks(b) }] : []),
       ...(links.ecampus(b) ? [{ v: "eCampus", url: links.ecampus(b) }] : []),
       ...(live.some(o => o.store === "eBay") ? [] : [{ v: "eBay", url: links.ebay(b) }])
     ];
@@ -154,11 +242,12 @@
     const fits = o => fmt === "any" || formatOf(o) === fmt;
     const all = b.opts || [];
     const keep = all.filter(o => !isBorrow(o) && fits(o));
-    const rank = o => (o.kind === "free" && o.exact ? 0 : o.kind === "free" ? 2 : 1);
+    const rank = o => (o.kind === "free" && o.exact ? 0 : o.kind === "free" ? 2 : (o.alt ? 1.5 : 1) + (o.short ? 0.4 : 0));
     keep.sort((a, z) => rank(a) - rank(z) || a.price - z.price);
     b.buy = keep;
     b.borrow = all.filter(o => isBorrow(o) && fits(o));
     b.hidden = all.filter(o => !fits(o)).length;
+    b.otherFormat = all.filter(o => !isBorrow(o) && !fits(o) && !(o.kind === "free" && !o.exact)).sort((x, y) => x.price - y.price)[0] || null;
     b.best = keep.find(o => rank(o) < 2) || keep[0] || null;
     return b;
   }
@@ -176,14 +265,14 @@
     ].join("");
     const meta = [b.authors, b.edition && `${b.edition.replace(/\s*ed(ition)?\.?$/i, "")} edition`, b.isbn && `ISBN ${b.isbn}`].filter(Boolean).map(esc).join(" · ");
     const best = !b.done ? `<div class="best"><span class="what">Checking prices…</span></div>`
-      : b.best ? `<div class="best"><b>Best pick</b><span class="what">${b.best.price > 0 ? esc(b.best.k) + " · " : ""}${esc(b.best.v)}</span><span class="price">${b.best.price === 0 ? "Free" : money(b.best.price)}</span></div>`
+      : b.best ? `<div class="best"><b>${b.best.alt ? "Best price, check edition" : "Best pick"}</b><span class="what">${b.best.price > 0 ? esc(b.best.k) + " · " : ""}${esc(b.best.v)}</span><span class="price">${b.best.price === 0 ? "Free" : money(b.best.price)}</span></div>`
       : `<div class="found"><div class="fhead"><span class="tick">✓</span><b>We found this book</b></div><ul class="facts">${[
           b.isbn ? `${b.guessed ? "Best-match" : "Exact"} edition, ISBN ${esc(b.isbn)}` : "Matched by title. Add the ISBN for an exact match",
           `Ready to compare at ${(b.more || []).length} trusted stores`,
           reserve(b) ? "On reserve at your campus library" : "",
-          b.hidden ? `${b.hidden} more ${b.hidden === 1 ? "option" : "options"} under "Either"` : ""
+          b.otherFormat ? `No ${fmt === "print" ? "physical" : "online"} copy priced today. ${fmt === "print" ? "Online" : "Physical"} copy: ${money(b.otherFormat.price)} at ${esc(b.otherFormat.v.replace(/^Read (it )?free on /, "").split(" · ")[0])}` : b.hidden ? `${b.hidden} more ${b.hidden === 1 ? "option" : "options"} under "Either"` : ""
         ].filter(Boolean).map(f => `<li>${f}</li>`).join("")}</ul></div>`;
-    const row = o => `<li><a href="${esc(o.url)}" target="_blank" rel="noopener sponsored"><span><span class="k">${esc(o.k)}</span><span class="v">${esc(o.v)}</span></span><span class="p ${o.price === 0 ? "free" : ""}">${o.price === 0 ? "Free" : money(o.price)}${o.sub ? `<small>${esc(o.sub)}</small>` : ""}</span></a></li>`;
+    const row = o => `<li><a href="${esc(o.url)}" target="_blank" rel="noopener sponsored"><span><span class="k">${esc(o.k)}</span><span class="v">${esc(o.v)}</span>${o.ed ? `<span class="ed${o.alt ? " alt" : ""}">${esc(o.ed)}</span>` : ""}</span><span class="p ${o.price === 0 ? "free" : ""}">${o.price === 0 ? "Free" : money(o.price)}${o.sub ? `<small>${esc(o.sub)}</small>` : ""}</span></a></li>`;
     const opts = b.buy.map(row).join("");
     const borrow = b.borrow.length ? `<details class="borrow"${!b.best && reserve(b) ? " open" : ""}><summary>Or borrow it free <span>(you give it back)</span></summary><ul class="opts">${b.borrow.map(row).join("")}</ul></details>` : "";
     const more = !(b.more || []).length ? "" : b.best

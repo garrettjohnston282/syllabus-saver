@@ -56,5 +56,9 @@ Don't paste the key into chat. It works like a password.
 1. Create a free developer account at https://developer.ebay.com and make a **Production** keyset.
 2. Add three more Worker variables: `EBAY_CLIENT_ID` (Secret), `EBAY_CLIENT_SECRET` (Secret), `EBAY_CAMPAIGN_ID` (Text).
 
-### More Google Books lookups (optional)
-Google's free book search is shared by everyone and sometimes runs out. A free key from https://console.cloud.google.com (turn on the "Books API", then create an API key) fixes that. Add it to the Worker as `GOOGLE_BOOKS_KEY` (Secret).
+### Google Play ebook prices and better book matching (about 5 minutes)
+Google's shared free allowance is used up most days, so this needs your own free key.
+1. Open https://console.cloud.google.com/apis/library/books.googleapis.com and click **Enable**.
+2. Open https://console.cloud.google.com/apis/credentials, click **Create credentials**, then **API key**. Restrict it to the **Books API**.
+3. Add it to the `syllabus-saver` Worker as `GOOGLE_BOOKS_KEY` (Secret) and click **Deploy**.
+4. https://syllabus-saver.garrettjohnston282.workers.dev/health should say `"google":true`.
