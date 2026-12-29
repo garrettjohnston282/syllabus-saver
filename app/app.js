@@ -70,13 +70,14 @@
     const u = API ? `${API}/lookup?${params}` : `https://www.googleapis.com/books/v1/volumes?country=US&printType=books&maxResults=5&q=${encodeURIComponent(new URLSearchParams(params).get("isbn") ? "isbn:" + new URLSearchParams(params).get("isbn") : new URLSearchParams(params).get("q"))}`;
     try { return (await timeout(getJSON(u))).items || []; } catch { return []; }
   }
-  // Open Library asks for gentle use, so only three lookups run at once
-  let olBusy = 0; const olWait = [];
-  async function olJSON(url) {
-    if (olBusy >= 3) await new Promise(r => olWait.push(r));
-    olBusy++;
-    try { return await timeout(getJSON(url)); } finally { olBusy--; const n = olWait.shift(); if (n) n(); }
-  }
+  // Runs at most n jobs at once and makes the rest wait their turn
+  const lane = n => { let busy = 0; const wait = []; return async job => {
+    if (busy >= n) await new Promise(r => wait.push(r));
+    busy++;
+    try { return await job(); } finally { busy--; const w = wait.shift(); if (w) w(); }
+  }; };
+  const olLane = lane(3), priceLane = lane(4), appleLane = lane(2);
+  const olJSON = url => olLane(() => timeout(getJSON(url)));
   const norm = t => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim().replace(/^(the|a|an) /, "");
   const mainTitle = t => String(t || "").split(/[:(]/)[0].trim();
   const lastName = a => String(a || "").split(/,|;|&|\band\b|\bet al\b/i)[0].trim().split(/\s+/).pop() || "";
@@ -134,7 +135,22 @@
   }
   async function livePrices(params) {
     if (!API) return [];
-    try { return (await timeout(getJSON(`${API}/prices?${new URLSearchParams(params)}`, { cache: "no-store" }), 20000)).offers || []; } catch { return []; }
+    const ask = () => priceLane(() => timeout(getJSON(`${API}/prices?${new URLSearchParams(params)}`, { cache: "no-store" }), 25000));
+    for (let tries = 0; tries < 3; tries++) {
+      try { const d = await ask(); if ((d.offers || []).length || !d.failed) return d.offers || []; } catch {}
+      await new Promise(r => setTimeout(r, 1200 * (tries + 1)));
+    }
+    return [];
+  }
+  // Apple Books ebook prices. Asked from the student's own browser because Apple allows about 20 lookups a minute per person.
+  async function appleBooks(b) {
+    if (!b.title) return [];
+    const u = "https://itunes.apple.com/search?" + new URLSearchParams({ term: `${mainTitle(b.title)} ${lastName(b.authors)}`.trim(), media: "ebook", country: "US", limit: "15" });
+    try {
+      return ((await appleLane(() => timeout(getJSON(u), 6000))).results || [])
+        .filter(r => r.price > 0 && r.trackViewUrl && r.currency === "USD" && sameBook(b, r.trackName, r.artistName) && !/\b(summary|study guide|sparknotes|cliffsnotes|workbook|analysis)\b/i.test(r.trackName))
+        .sort((x, y) => x.price - y.price);
+    } catch { return []; }
   }
 
   // ---------- build each book's options ----------
@@ -212,6 +228,12 @@
       opts.push({ kind: o.kind, k: rental ? "Rent the ebook" : KIND[o.kind] || o.label, v: [o.store, detail].filter(Boolean).join(" · "), price: o.total, ed, alt: !!o.alt, short: !!o.short,
         sub: o.short ? "under a semester" : o.shipping ? "with shipping" : o.kind === "ebook" ? "instant" : "free shipping", url: o.url });
     });
+    if (!opts.some(o => o.kind === "ebook" && !o.alt)) {
+      const picky = edNum || translator(b);
+      const found = await appleBooks(b), a = found.find(r => edNum && says({ title: r.trackName })) || found[0];
+      const sure = a && (!picky || (edNum && says({ title: a.trackName })));
+      if (a) opts.push({ kind: "ebook", k: "Ebook", v: "Apple Books", price: a.price, sub: "instant", ed: sure ? "" : "Check it's the right edition", alt: !sure, url: a.trackViewUrl });
+    }
     const forSale = i => i.saleInfo && i.saleInfo.saleability === "FOR_SALE" && i.saleInfo.retailPrice;
     const cheapest = list => list.filter(forSale).sort((x, y) => x.saleInfo.retailPrice.amount - y.saleInfo.retailPrice.amount)[0];
     const play = cheapest(g), playAlt = !play && !opts.some(o => o.kind === "ebook") && cheapest(gSame);

@@ -273,7 +273,9 @@ async function booksrunOffers(isbn, env) {
     signal: AbortSignal.timeout(7000),
     cf: { cacheEverything: true, cacheTtlByStatus: { "200-299": 3600, "300-599": 0 } }
   });
-  const data = await res.json().catch(() => ({}));
+  // A busy or failed answer must not look like "nobody sells this book"
+  if (!res.ok && res.status !== 404) throw new Error("BooksRun " + res.status);
+  const data = await res.json().catch(() => { if (res.status === 404) return {}; throw new Error("BooksRun unreadable"); });
   const o = data && data.result && data.result.offers;
   if (!o) return [];
   const out = [];
@@ -305,30 +307,6 @@ const NOT_THE_BOOK = /\b(summary|study guide|sparknotes|cliffsnotes|workbook|tea
 const norm = t => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim().replace(/^(the|a|an) /, "");
 const mainTitle = t => String(t || "").split(/[:(]/)[0].trim();
 const lastName = a => { const first = String(a || "").split(/,|;|&|\band\b|\bet al\b/i)[0].trim(); return first.split(/\s+/).pop() || ""; };
-function sameBook(want, wantAuthor, got, gotAuthor) {
-  if (!norm(mainTitle(want)) || (NOT_THE_BOOK.test(got) && !NOT_THE_BOOK.test(want))) return false;
-  const name = norm(lastName(wantAuthor));
-  if (name && !norm(gotAuthor).includes(name)) return false;
-  return norm(mainTitle(want)) === norm(mainTitle(got)) || norm(want) === norm(got);
-}
-
-// Apple Books ebook prices. Free and needs no key, but limited to about 20 lookups a minute, so answers are kept for a day.
-async function appleBooks(title, author) {
-  if (!title) return [];
-  const u = new URL("https://itunes.apple.com/search");
-  u.searchParams.set("term", `${mainTitle(title)} ${lastName(author)}`.trim());
-  u.searchParams.set("media", "ebook");
-  u.searchParams.set("country", "US");
-  u.searchParams.set("limit", "15");
-  const res = await fetch(u, { signal: AbortSignal.timeout(6000), cf: { cacheEverything: true, cacheTtlByStatus: { "200-299": 86400, "300-599": 0 } } });
-  if (!res.ok) return [];
-  const data = await res.json().catch(() => ({}));
-  return (data.results || [])
-    .filter(r => num(r.price) && r.trackViewUrl && (!r.currency || r.currency === "USD") && sameBook(title, author, r.trackName, r.artistName))
-    .map(r => ({ store: "Apple Books", kind: "ebook", label: "Ebook", price: money2(r.price), shipping: 0, total: money2(r.price), url: r.trackViewUrl, title: r.trackName, note: "" }))
-    .sort((a, b) => a.total - b.total);
-}
-
 const isbnList = (v, max) => [...new Set(String(v || "").split(",").map(x => x.replace(/[^0-9Xx]/g, "")).filter(x => x.length === 10 || x.length === 13))].slice(0, max);
 
 /*
@@ -344,38 +322,49 @@ async function prices(url, env, cors) {
   const edition = (p.get("edition") || "").replace(/\D/g, "");
   if (!exact.length && !alts.length && !title) return json({ error: "Give isbn or title" }, 400, cors);
 
-  let failed = 0;
-  const safe = pr => pr.catch(() => { failed++; return []; });
+  let failed = 0; const why = new Set();
+  const safe = pr => pr.catch(e => { failed++; why.add(String(e && e.message || e).slice(0, 60)); return []; });
   const ebOffers = items => items.slice(0, 3).map(i => ({
     store: "eBay", kind: /new/i.test(i.condition) && !/like new/i.test(i.condition) ? "new" : "used",
     label: i.condition || "Used", price: i.price, shipping: i.shipping, total: i.total, url: i.url, title: i.title, note: ""
   }));
-  const booksrun = (list, alt) => Promise.all(list.map(x => safe(booksrunOffers(x, env)).then(os => os.map(o => ({ ...o, isbn: x, ...(alt ? { alt: true } : {}) })))));
+  // Four lookups at a time, and one more try for any that fail, so BooksRun isn't flooded
+  const pause = ms => new Promise(r => setTimeout(r, ms));
+  const booksrun = async (list, alt) => {
+    const out = [], queue = [...list];
+    const next = async () => {
+      for (let x; (x = queue.shift());) {
+        const os = await safe(booksrunOffers(x, env).catch(() => pause(700).then(() => booksrunOffers(x, env))));
+        os.forEach(o => out.push({ ...o, isbn: x, ...(alt ? { alt: true } : {}) }));
+      }
+    };
+    await Promise.all([next(), next(), next(), next()]);
+    return out;
+  };
   // A store matched by title only is the right edition if the class didn't name one, or if the listing says so.
   const byTitle = os => os.map(o => (edition && !new RegExp(`\\b${edition}(st|nd|rd|th)?\\b`, "i").test(o.title || "") ? { ...o, alt: true } : o));
 
-  const [br, eb, ap] = await Promise.all([
+  const [br, eb] = await Promise.all([
     booksrun(exact, false),
-    exact.length ? safe(ebayItems(exact[0], env)).then(x => ebOffers(x).map(o => ({ ...o, isbn: exact[0] }))) : [],
-    safe(appleBooks(title, author)).then(byTitle)
+    exact.length ? safe(ebayItems(exact[0], env)).then(x => ebOffers(x).map(o => ({ ...o, isbn: exact[0] }))) : []
   ]);
-  let all = [...br.flat(), ...eb, ...ap];
+  let all = [...br, ...eb];
   const isEbook = o => o.kind === "ebook";
   if (!all.some(o => !isEbook(o))) {
     const [more, ebt] = await Promise.all([booksrun(alts, true), title ? safe(ebayItems("", env, title, author)).then(x => byTitle(ebOffers(x))) : []]);
-    all = [...all, ...more.flat(), ...ebt];
+    all = [...all, ...more, ...ebt];
   }
 
   // Keep the cheapest offer of each kind per store, so the list stays short and useful.
   const best = {};
   all.forEach(o => {
-    // A semester is about 4 months, so short rentals and semester rentals are kept apart.
-    const short = o.kind === "rent" && parseInt((o.label.match(/\d+/) || [0])[0], 10) < 90;
+    // A semester is about 15 weeks, so short rentals and semester rentals are kept apart.
+    const short = o.kind === "rent" && parseInt((o.label.match(/\d+/) || [0])[0], 10) < 105;
     if (short) o.short = true;
     const k = `${o.store}:${o.kind}${short ? ":short" : ""}:${o.alt ? "alt" : ""}`;
     if (!best[k] || o.total < best[k].total) best[k] = o;
   });
   const kept = Object.values(best);
   const offers = kept.filter(o => !o.alt || !kept.some(x => !x.alt && isEbook(x) === isEbook(o))).sort((a, b) => a.total - b.total);
-  return json({ offers, failed, sources: { booksrun: !!env.BOOKSRUN_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET), apple: true } }, 200, cors, { "Cache-Control": offers.length ? "public, max-age=600" : "no-store" });
+  return json({ offers, failed, why: [...why], sources: { booksrun: !!env.BOOKSRUN_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET) } }, 200, cors, { "Cache-Control": offers.length && !failed ? "public, max-age=600" : "no-store" });
 }
