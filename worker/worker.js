@@ -106,7 +106,7 @@ export default {
       if (url.pathname === "/ebay" && request.method === "GET") return await ebay(url, env, cors);
       if (url.pathname === "/prices" && request.method === "GET") return await prices(url, env, cors);
       if (url.pathname === "/" || url.pathname === "/health") {
-        return json({ ok: true, ai: !!env.ANTHROPIC_API_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET), booksrun: !!env.BOOKSRUN_KEY }, 200, cors);
+        return json({ ok: true, ai: !!env.ANTHROPIC_API_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET), booksrun: !!env.BOOKSRUN_KEY, google: !!env.GOOGLE_BOOKS_KEY }, 200, cors);
       }
       return json({ error: "Not found" }, 404, cors);
     } catch (err) {
@@ -206,13 +206,13 @@ async function lookup(url, env, cors) {
   if (!isbn && !q) return json({ error: "Give isbn or q" }, 400, cors);
   const g = new URL("https://www.googleapis.com/books/v1/volumes");
   g.searchParams.set("q", isbn ? `isbn:${isbn}` : q);
-  g.searchParams.set("maxResults", isbn ? "3" : "5");
+  g.searchParams.set("maxResults", isbn ? "3" : "10");
   g.searchParams.set("country", "US");
   g.searchParams.set("printType", "books");
   if (env.GOOGLE_BOOKS_KEY) g.searchParams.set("key", env.GOOGLE_BOOKS_KEY);
-  const res = await fetch(g, { cf: { cacheTtl: 86400, cacheEverything: true } });
+  const res = await fetch(g, { cf: { cacheEverything: true, cacheTtlByStatus: { "200-299": 86400, "300-599": 0 } } });
   const data = await res.json().catch(() => ({}));
-  return json(data, res.ok ? 200 : 502, cors, { "Cache-Control": "public, max-age=21600" });
+  return json(data, res.ok ? 200 : 502, cors, { "Cache-Control": res.ok ? "public, max-age=21600" : "no-store" });
 }
 
 let ebayToken = null;
@@ -239,11 +239,15 @@ async function ebay(url, env, cors) {
   return json({ items: await ebayItems(isbn, env) }, 200, cors, { "Cache-Control": "public, max-age=3600" });
 }
 
-async function ebayItems(isbn, env) {
+async function ebayItems(isbn, env, title = "", author = "") {
   if (!env.EBAY_CLIENT_ID || !env.EBAY_CLIENT_SECRET) return [];
   const token = await getEbayToken(env);
   const s = new URL("https://api.ebay.com/buy/browse/v1/item_summary/search");
-  s.searchParams.set("gtin", isbn);
+  if (isbn) s.searchParams.set("gtin", isbn);
+  else {
+    s.searchParams.set("q", `${mainTitle(title)} ${lastName(author)}`.trim().slice(0, 100));
+    s.searchParams.set("category_ids", "261186"); // Books
+  }
   s.searchParams.set("filter", "buyingOptions:{FIXED_PRICE},deliveryCountry:US,priceCurrency:USD");
   s.searchParams.set("sort", "price");
   s.searchParams.set("limit", "6");
@@ -256,7 +260,7 @@ async function ebayItems(isbn, env) {
     const ship = i.shippingOptions && i.shippingOptions[0] && i.shippingOptions[0].shippingCost
       ? parseFloat(i.shippingOptions[0].shippingCost.value) || 0 : 0;
     return { title: i.title, condition: i.condition || "", price, shipping: ship, total: +(price + ship).toFixed(2), url: i.itemAffiliateWebUrl || i.itemWebUrl };
-  }).filter(i => i.total > 0).sort((a, b) => a.total - b.total);
+  }).filter(i => i.total > 0 && (isbn || (norm(i.title).includes(norm(mainTitle(title))) && !NOT_THE_BOOK.test(i.title)))).sort((a, b) => a.total - b.total);
   return items;
 }
 
@@ -265,7 +269,10 @@ const money2 = n => Math.round(n * 100) / 100;
 
 async function booksrunOffers(isbn, env) {
   if (!env.BOOKSRUN_KEY) return [];
-  const res = await fetch(`https://booksrun.com/api/v3/price/buy/${isbn}?key=${encodeURIComponent(env.BOOKSRUN_KEY)}`, { cf: { cacheTtl: 3600, cacheEverything: true } });
+  const res = await fetch(`https://booksrun.com/api/v3/price/buy/${isbn}?key=${encodeURIComponent(env.BOOKSRUN_KEY)}`, {
+    signal: AbortSignal.timeout(7000),
+    cf: { cacheEverything: true, cacheTtlByStatus: { "200-299": 3600, "300-599": 0 } }
+  });
   const data = await res.json().catch(() => ({}));
   const o = data && data.result && data.result.offers;
   if (!o) return [];
@@ -276,11 +283,12 @@ async function booksrunOffers(isbn, env) {
     out.push({ store: "BooksRun", kind, label, price: money2(p), shipping: money2(sh), total: money2(p + sh), url, note });
   };
   const br = o.booksrun || {};
-  const brShip = br.shipping;
-  if (br.used && typeof br.used === "object") add("used", "Used", br.used.price, brShip, br.used.cart_url);
-  if (br.new && typeof br.new === "object") add("new", "New", br.new.price, brShip, br.new.cart_url);
+  // BooksRun's own books ship free over $15 and cost $1.99 under that. The API leaves this out.
+  const brShip = price => num(br.shipping) || (num(price) < 15 ? 1.99 : 0);
+  if (br.used && typeof br.used === "object") add("used", "Used", br.used.price, brShip(br.used.price), br.used.cart_url);
+  if (br.new && typeof br.new === "object") add("new", "New", br.new.price, brShip(br.new.price), br.new.cart_url);
   if (br.rent && typeof br.rent === "object") {
-    Object.entries(br.rent).forEach(([days, r]) => r && typeof r === "object" && add("rent", `Rent ${days} days`, r.price, brShip, r.cart_url, `${days}-day rental`));
+    Object.entries(br.rent).forEach(([days, r]) => r && typeof r === "object" && add("rent", `Rent ${days} days`, r.price, brShip(r.price), r.cart_url, `${days}-day rental`));
   }
   if (br.ebook && typeof br.ebook === "object") {
     Object.entries(br.ebook).forEach(([k, e]) => e && typeof e === "object" && add("ebook", k === "perpetual" ? "Ebook" : `Ebook rental ${k} days`, e.price, 0, e.cart_url));
@@ -292,23 +300,82 @@ async function booksrunOffers(isbn, env) {
   return out;
 }
 
+// ---------- matching a store's title to the book we want ----------
+const NOT_THE_BOOK = /\b(summary|study guide|sparknotes|cliffsnotes|workbook|teacher'?s|lesson plans?|analysis of|solutions manual|test bank|audio ?book|audio cd|dvd)\b/i;
+const norm = t => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim().replace(/^(the|a|an) /, "");
+const mainTitle = t => String(t || "").split(/[:(]/)[0].trim();
+const lastName = a => { const first = String(a || "").split(/,|;|&|\band\b|\bet al\b/i)[0].trim(); return first.split(/\s+/).pop() || ""; };
+function sameBook(want, wantAuthor, got, gotAuthor) {
+  if (!norm(mainTitle(want)) || (NOT_THE_BOOK.test(got) && !NOT_THE_BOOK.test(want))) return false;
+  const name = norm(lastName(wantAuthor));
+  if (name && !norm(gotAuthor).includes(name)) return false;
+  return norm(mainTitle(want)) === norm(mainTitle(got)) || norm(want) === norm(got);
+}
+
+// Apple Books ebook prices. Free and needs no key, but limited to about 20 lookups a minute, so answers are kept for a day.
+async function appleBooks(title, author) {
+  if (!title) return [];
+  const u = new URL("https://itunes.apple.com/search");
+  u.searchParams.set("term", `${mainTitle(title)} ${lastName(author)}`.trim());
+  u.searchParams.set("media", "ebook");
+  u.searchParams.set("country", "US");
+  u.searchParams.set("limit", "15");
+  const res = await fetch(u, { signal: AbortSignal.timeout(6000), cf: { cacheEverything: true, cacheTtlByStatus: { "200-299": 86400, "300-599": 0 } } });
+  if (!res.ok) return [];
+  const data = await res.json().catch(() => ({}));
+  return (data.results || [])
+    .filter(r => num(r.price) && r.trackViewUrl && (!r.currency || r.currency === "USD") && sameBook(title, author, r.trackName, r.artistName))
+    .map(r => ({ store: "Apple Books", kind: "ebook", label: "Ebook", price: money2(r.price), shipping: 0, total: money2(r.price), url: r.trackViewUrl, title: r.trackName, note: "" }))
+    .sort((a, b) => a.total - b.total);
+}
+
+const isbnList = (v, max) => [...new Set(String(v || "").split(",").map(x => x.replace(/[^0-9Xx]/g, "")).filter(x => x.length === 10 || x.length === 13))].slice(0, max);
+
+/*
+ * /prices?isbn=A,B&alt=C,D&title=..&author=..&edition=12
+ *   isbn: editions that are right for the class. alt: other editions of the same book.
+ * An offer from another edition carries alt:true, and is only sent when the right edition has no price of that format.
+ */
 async function prices(url, env, cors) {
-  const isbn = (url.searchParams.get("isbn") || "").replace(/[^0-9Xx]/g, "");
-  if (!isbn) return json({ error: "Give isbn" }, 400, cors);
-  const [br, eb] = await Promise.all([
-    booksrunOffers(isbn, env).catch(() => []),
-    ebayItems(isbn, env).catch(() => [])
-  ]);
-  const ebOffers = eb.slice(0, 3).map(i => ({
+  const p = url.searchParams;
+  const exact = isbnList(p.get("isbn"), 12);
+  const alts = isbnList(p.get("alt"), 20).filter(x => !exact.includes(x));
+  const title = (p.get("title") || "").slice(0, 200), author = (p.get("author") || "").slice(0, 120);
+  const edition = (p.get("edition") || "").replace(/\D/g, "");
+  if (!exact.length && !alts.length && !title) return json({ error: "Give isbn or title" }, 400, cors);
+
+  let failed = 0;
+  const safe = pr => pr.catch(() => { failed++; return []; });
+  const ebOffers = items => items.slice(0, 3).map(i => ({
     store: "eBay", kind: /new/i.test(i.condition) && !/like new/i.test(i.condition) ? "new" : "used",
-    label: i.condition || "Used", price: i.price, shipping: i.shipping, total: i.total, url: i.url, note: ""
+    label: i.condition || "Used", price: i.price, shipping: i.shipping, total: i.total, url: i.url, title: i.title, note: ""
   }));
+  const booksrun = (list, alt) => Promise.all(list.map(x => safe(booksrunOffers(x, env)).then(os => os.map(o => ({ ...o, isbn: x, ...(alt ? { alt: true } : {}) })))));
+  // A store matched by title only is the right edition if the class didn't name one, or if the listing says so.
+  const byTitle = os => os.map(o => (edition && !new RegExp(`\\b${edition}(st|nd|rd|th)?\\b`, "i").test(o.title || "") ? { ...o, alt: true } : o));
+
+  const [br, eb, ap] = await Promise.all([
+    booksrun(exact, false),
+    exact.length ? safe(ebayItems(exact[0], env)).then(x => ebOffers(x).map(o => ({ ...o, isbn: exact[0] }))) : [],
+    safe(appleBooks(title, author)).then(byTitle)
+  ]);
+  let all = [...br.flat(), ...eb, ...ap];
+  const isEbook = o => o.kind === "ebook";
+  if (!all.some(o => !isEbook(o))) {
+    const [more, ebt] = await Promise.all([booksrun(alts, true), title ? safe(ebayItems("", env, title, author)).then(x => byTitle(ebOffers(x))) : []]);
+    all = [...all, ...more.flat(), ...ebt];
+  }
+
   // Keep the cheapest offer of each kind per store, so the list stays short and useful.
   const best = {};
-  [...br, ...ebOffers].forEach(o => {
-    const k = o.store + ":" + (o.kind === "rent" ? "rent" : o.kind);
+  all.forEach(o => {
+    // A semester is about 4 months, so short rentals and semester rentals are kept apart.
+    const short = o.kind === "rent" && parseInt((o.label.match(/\d+/) || [0])[0], 10) < 90;
+    if (short) o.short = true;
+    const k = `${o.store}:${o.kind}${short ? ":short" : ""}:${o.alt ? "alt" : ""}`;
     if (!best[k] || o.total < best[k].total) best[k] = o;
   });
-  const offers = Object.values(best).sort((a, b) => a.total - b.total);
-  return json({ offers, sources: { booksrun: !!env.BOOKSRUN_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET) } }, 200, cors, { "Cache-Control": offers.length ? "public, max-age=600" : "no-store" });
+  const kept = Object.values(best);
+  const offers = kept.filter(o => !o.alt || !kept.some(x => !x.alt && isEbook(x) === isEbook(o))).sort((a, b) => a.total - b.total);
+  return json({ offers, failed, sources: { booksrun: !!env.BOOKSRUN_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET), apple: true } }, 200, cors, { "Cache-Control": offers.length ? "public, max-age=600" : "no-store" });
 }
