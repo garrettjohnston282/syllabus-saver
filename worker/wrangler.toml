@@ -9,6 +9,8 @@ keep_vars = true
 [vars]
 # Sites allowed to use this helper (comma separated)
 ALLOWED_ORIGINS = "https://garrettjohnston282.github.io"
+# The most the wider web search may spend in a day, all visitors together. "0" turns it off.
+DEEP_DAILY_USD = "2"
 
 # Each visitor can read a few syllabi a minute, so nobody can run up the AI bill.
 [[ratelimits]]
@@ -21,3 +23,12 @@ simple = { limit = 8, period = 60 }
 name = "DEEP_LIMIT"
 namespace_id = "1003"
 simple = { limit = 25, period = 60 }
+
+# Keeps the running total for DEEP_DAILY_USD
+[[durable_objects.bindings]]
+name = "BUDGET"
+class_name = "Budget"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Budget"]

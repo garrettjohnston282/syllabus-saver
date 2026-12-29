@@ -109,7 +109,7 @@ export default {
       if (url.pathname === "/ebay" && request.method === "GET") return await ebay(url, env, cors);
       if (url.pathname === "/prices" && request.method === "GET") return await prices(url, env, cors);
       if (url.pathname === "/" || url.pathname === "/health") {
-        return json({ ok: true, ai: !!env.ANTHROPIC_API_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET), booksrun: !!env.BOOKSRUN_KEY, google: !!env.GOOGLE_BOOKS_KEY }, 200, cors);
+        return json({ ok: true, ai: !!env.ANTHROPIC_API_KEY, ebay: !!(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET), booksrun: !!env.BOOKSRUN_KEY, google: !!env.GOOGLE_BOOKS_KEY, budget: !!env.BUDGET }, 200, cors);
       }
       return json({ error: "Not found" }, 404, cors);
     } catch (err) {
@@ -377,7 +377,7 @@ async function prices(url, env, cors) {
 const STORES = {
   "amazon.com": "Amazon", "walmart.com": "Walmart", "target.com": "Target", "ebay.com": "eBay", "barnesandnoble.com": "Barnes & Noble",
   "abebooks.com": "AbeBooks", "thriftbooks.com": "ThriftBooks", "betterworldbooks.com": "Better World Books", "alibris.com": "Alibris",
-  "biblio.com": "Biblio", "bookshop.org": "Bookshop.org", "powells.com": "Powell's", "ecampus.com": "eCampus", "chegg.com": "Chegg",
+  "biblio.com": "Biblio", "bookshop.org": "Bookshop.org", "powells.com": "Powell's", "chegg.com": "Chegg",
   "vitalsource.com": "VitalSource", "redshelf.com": "RedShelf", "textbookx.com": "TextbookX", "valorebooks.com": "ValoreBooks",
   "knetbooks.com": "Knetbooks", "textbooks.com": "Textbooks.com", "textbookrush.com": "TextbookRush", "secondsale.com": "SecondSale",
   "discoverbooks.com": "Discover Books", "hpb.com": "Half Price Books", "booksamillion.com": "Books-A-Million", "worldofbooks.com": "World of Books",
@@ -386,10 +386,11 @@ const STORES = {
   "pearson.com": "Pearson", "cengage.com": "Cengage", "mheducation.com": "McGraw Hill", "wiley.com": "Wiley", "wwnorton.com": "W. W. Norton",
   "macmillanlearning.com": "Macmillan", "global.oup.com": "Oxford University Press", "cambridge.org": "Cambridge University Press",
   "routledge.com": "Routledge", "sagepub.com": "SAGE", "press.princeton.edu": "Princeton University Press", "kansaspress.ku.edu": "University Press of Kansas",
-  "penguinrandomhouse.com": "Penguin Random House", "harpercollins.com": "HarperCollins", "simonandschuster.com": "Simon & Schuster"
+  "penguinrandomhouse.com": "Penguin Random House", "simonandschuster.com": "Simon & Schuster"
 };
 const storeFor = u => { try { const h = new URL(u).hostname.replace(/^www\./, ""); const d = Object.keys(STORES).find(x => h === x || h.endsWith("." + x)); return d ? STORES[d] : ""; } catch { return ""; } };
 const sameUrl = u => { try { const x = new URL(u); return (x.hostname.replace(/^www\./, "") + x.pathname).replace(/\/$/, "").toLowerCase(); } catch { return ""; } };
+const shortLabel = t => { t = String(t || "").split(/[;(]|,? seller/i)[0].trim(); return t.length <= 40 ? t : t.slice(0, 41).replace(/\s+\S*$/, ""); };
 let closedStores = []; // stores whose sites don't allow AI search, learned from the API's own answer
 
 const DEEP_SYSTEM = `You find what US stores charge right now for one college book. Search the web for the book by ISBN and by title, then open the most promising store pages and read the price on the page.
@@ -405,6 +406,24 @@ Rules:
 Finish with only a JSON object and nothing else:
 {"offers":[{"url":"the page you opened","price":12.34,"shipping":null,"kind":"used|new|rent|ebook","detail":"condition or rental length, or empty","isbn":"ISBN on the page or empty","edition_match":"yes|no|unsure"}]}
 shipping is a number only if the page states it, otherwise null. Give at most two offers per page: the cheapest used and the cheapest new, rental or ebook. If you found none, return {"offers":[]}.`;
+
+// One shared counter for the whole site, so all visitors together can't spend more than the daily budget
+export class Budget {
+  constructor(state) { this.store = state.storage; }
+  async fetch(request) {
+    const { add, max } = await request.json();
+    const day = new Date().toISOString().slice(0, 10);
+    const now = await this.store.get("spend");
+    const spent = now && now.day === day ? now.cents : 0;
+    if (max !== undefined && spent + add > max) return Response.json({ ok: false, spent });
+    await this.store.put("spend", { day, cents: Math.max(0, spent + add) });
+    return Response.json({ ok: true, spent: spent + add });
+  }
+}
+const spend = (env, body) => env.BUDGET.get(env.BUDGET.idFromName("deep")).fetch("https://budget/", { method: "POST", body: JSON.stringify(body) }).then(r => r.json());
+// Cents, rounded up to the dearer price for long prompts so the budget is never passed quietly
+const deepCents = u => u.searches + (u.input * (u.input > 100000 ? 0.5 : 0.1) + u.output * (u.input > 100000 ? 2.5 : 0.5)) / 10000;
+const HOLD = 9; // cents set aside while a search runs, about the most one costs
 
 async function deep(request, env, cors, ctx) {
   if (!originAllowed(request, env)) return json({ error: "This site isn't allowed to use the helper." }, 403, cors);
@@ -425,9 +444,19 @@ async function deep(request, env, cors, ctx) {
   const allowed = env.DEEP_LIMIT ? (await env.DEEP_LIMIT.limit({ key: "deep:" + who })).success : localLimit("deep:" + who, 25);
   if (!allowed) return json({ error: "Too many searches. Wait a minute and try again." }, 429, cors);
 
+  // No working budget means no search, so a fault can't turn into a bill
+  const budget = env.BUDGET && await spend(env, { add: HOLD, max: (parseFloat(env.DEEP_DAILY_USD) || 0) * 100 }).catch(() => null);
+  if (!budget || !budget.ok) return json({ offers: [], off: true, why: budget ? "daily budget reached" : "no budget set" }, 200, cors);
+
+  const usage = { searches: 0, input: 0, output: 0 };
+  try { return await deepSearch(env, cors, ctx, { title, author, edition, isbns, cache, cacheKey, usage }); }
+  finally { const settle = spend(env, { add: deepCents(usage) - HOLD }).catch(() => {}); if (ctx && ctx.waitUntil) ctx.waitUntil(settle); else await settle; }
+}
+
+async function deepSearch(env, cors, ctx, { title, author, edition, isbns, cache, cacheKey, usage }) {
   const ask = `Title: ${title}\nAuthor: ${author || "not given"}\nEdition: ${edition || "any edition is fine"}\nISBNs that are right: ${isbns.join(", ") || "not given"}`;
   const messages = [{ role: "user", content: ask }];
-  const pages = new Map(), found = new Set(), usage = { searches: 0, input: 0, output: 0 };
+  const pages = new Map(), found = new Set(), failed = {};
   let last = null;
   for (let turn = 0, tries = 0; turn < 3 && tries < 5; tries++) {
     const domains = Object.keys(STORES).filter(d => !closedStores.includes(d));
@@ -446,12 +475,13 @@ async function deep(request, env, cors, ctx) {
     if (!res.ok) {
       const msg = String(data && data.error && data.error.message || "");
       const closed = domains.filter(d => msg.includes(`'${d}'`) || msg.includes(`"${d}"`));
-      if (res.status === 400 && closed.length && closed.length < domains.length) { closedStores = [...closedStores, ...closed]; continue; }
+      if (res.status === 400 && closed.length && closed.length < domains.length) { closedStores = [...new Set([...closedStores, ...closed])]; continue; }
       return json({ offers: [], error: "Search is busy", detail: msg.slice(0, 300) }, 200, cors);
     }
     turn++;
     (data.content || []).forEach(b => {
       if (b.type === "web_search_tool_result" && Array.isArray(b.content)) b.content.forEach(r => r.url && found.add(storeFor(r.url)));
+      if (b.type === "web_fetch_tool_result" && b.content && b.content.error_code) failed[b.content.error_code] = (failed[b.content.error_code] || 0) + 1;
       if (b.type === "web_fetch_tool_result" && b.content && b.content.type === "web_fetch_result") {
         const src = b.content.content && b.content.content.source;
         if (src && src.type === "text") pages.set(sameUrl(b.content.url), { url: b.content.url, text: String(src.data || ""), at: b.content.retrieved_at || "" });
@@ -475,9 +505,9 @@ async function deep(request, env, cors, ctx) {
     const shown = page && price && new RegExp(`(^|[^0-9.,])${price.toFixed(2).replace(/\B(?=(\d{3})+\.)/g, ",?").replace(".", "\\.")}(?![0-9])`).test(page.text);
     if (!store || !shown || price > 1500 || !["used", "new", "rent", "ebook"].includes(o.kind)) { dropped++; return null; }
     const ship = Number.isFinite(parseFloat(o.shipping)) && parseFloat(o.shipping) >= 0 ? money2(parseFloat(o.shipping)) : null;
-    return { store, kind: o.kind, label: String(o.detail || "").slice(0, 40), price: money2(price), shipping: ship, total: money2(price + (ship || 0)), url: page.url, isbn: isbnList(o.isbn, 1)[0] || "", match: o.edition_match === "yes" ? "yes" : o.edition_match === "no" ? "no" : "unsure", seen: page.at };
+    return { store, kind: o.kind, label: shortLabel(o.detail), price: money2(price), shipping: ship, total: money2(price + (ship || 0)), url: page.url, isbn: isbnList(o.isbn, 1)[0] || "", match: o.edition_match === "yes" ? "yes" : o.edition_match === "no" ? "no" : "unsure", seen: page.at };
   }).filter(Boolean).sort((a, b) => a.total - b.total);
-  const out = { offers, stores: [...found].filter(Boolean), opened: [...pages.values()].map(p => storeFor(p.url)), dropped, usage, closed: closedStores };
+  const out = { offers, stores: [...found].filter(Boolean), opened: [...pages.values()].map(p => storeFor(p.url)), dropped, failed, usage, cents: money2(deepCents(usage)), closed: closedStores };
   if (cache && offers.length) {
     const save = cache.put(cacheKey, new Response(JSON.stringify(out), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=86400" } })).catch(() => {});
     if (ctx && ctx.waitUntil) ctx.waitUntil(save);
