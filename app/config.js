@@ -4,6 +4,9 @@ window.SS_CONFIG = {
   // The address of your Cloudflare helper, e.g. "https://syllabus-saver.yourname.workers.dev"
   workerUrl: "https://syllabus-saver.garrettjohnston282.workers.dev",
 
+  // Also search the wider web for prices at other stores. Costs about 2 to 4 cents a book.
+  deepSearch: false,
+
   // Amazon Associates tracking ID, e.g. "syllabussaver-20"
   amazonTag: "",
 

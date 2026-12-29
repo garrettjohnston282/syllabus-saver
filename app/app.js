@@ -189,6 +189,7 @@
       b.isbn = (sold && sold.isbn) || right[0] || "";
       b.guessed = !!b.isbn;
     }
+    b.ask = { title: b.title || "", author: b.authors || "", edition: anyEdition ? "" : b.edition || "", isbns: [...new Set([printed, b.isbn, ...right].filter(Boolean))].slice(0, 4) };
     const yearOf = isbn => (eds.find(e => e.isbn === isbn) || {}).year || 0;
     const g = [...g0, ...gSame.filter(i => says(i.volumeInfo))];
     const opts = [];
@@ -253,6 +254,43 @@
     return b;
   }
 
+  // ---------- wider web search ----------
+  // Runs after the quick prices are on screen, because reading other stores' pages takes a while
+  const DEEP = API && (C.deepSearch || /[?&]deep=1\b/.test(location.search));
+  const deepLane = lane(4);
+  async function deepen(b) {
+    if (!DEEP || !b.title || !b.ask) return b;
+    try {
+      const d = await deepLane(() => timeout(getJSON(`${API}/deep`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b.ask) }), 90000));
+      const KIND = { rent: "Rent", used: "Buy used", new: "Buy new", ebook: "Ebook" };
+      const best = {};
+      (d.offers || []).forEach(o => {
+        const alt = o.match !== "yes", key = `${o.store}:${o.kind}`;
+        if (b.opts.some(x => x.v.split(" · ")[0] === o.store && x.kind === o.kind)) return;
+        if (best[key] && best[key].alt <= alt) return;
+        const days = o.kind === "rent" && +((o.label.match(/(\d+)\s*day/i) || [])[1] || 0);
+        best[key] = { kind: o.kind, k: KIND[o.kind], v: o.store + (o.label ? ` · ${o.label}` : ""), price: o.total, alt, short: !!days && days < 105, web: true,
+          noShip: o.shipping === null && o.kind !== "ebook", ed: alt ? (o.match === "no" ? "Different edition. Ask your professor first" : "Check it's the right edition") : "",
+          sub: o.kind === "ebook" ? "instant" : o.shipping === null ? "plus any shipping" : o.shipping ? "with shipping" : "free shipping", url: withTag(o.store, o.url) };
+      });
+      b.opts.push(...Object.values(best));
+      const got = new Set(b.opts.map(x => x.v.split(" · ")[0]));
+      b.more = b.more.filter(m => !got.has(m.v));
+    } catch {}
+    return b;
+  }
+  function withTag(store, url) {
+    if (store === "Amazon" && C.amazonTag) return url + (url.includes("?") ? "&" : "?") + "tag=" + encodeURIComponent(C.amazonTag);
+    if (store === "eBay" && C.ebayCampaignId) return url + (url.includes("?") ? "&" : "?") + `mkcid=1&mkrid=711-53200-19255-0&siteid=0&campid=${encodeURIComponent(C.ebayCampaignId)}&toolid=10001&mkevt=1`;
+    return wrap(store.toLowerCase(), url);
+  }
+  // Quick prices first, then the wider search
+  async function lookUp(b) {
+    await enrich(b);
+    b.searching = !!DEEP; rerender(b);
+    if (DEEP) { await deepen(b); b.searching = false; rerender(b); }
+  }
+
   // ---------- choosing what to show ----------
   // Format the student wants: "print", "online" or "any". Saved on this device.
   let fmt = "any";
@@ -265,7 +303,8 @@
     const all = b.opts || [];
     const keep = all.filter(o => !isBorrow(o) && fits(o));
     const rank = o => (o.kind === "free" && o.exact ? 0 : o.kind === "free" ? 2 : (o.alt ? 1.5 : 1) + (o.short ? 0.4 : 0));
-    keep.sort((a, z) => rank(a) - rank(z) || a.price - z.price);
+    const cost = o => o.price + (o.noShip ? 3.99 : 0); // shipping isn't known, so allow a typical amount
+    keep.sort((a, z) => rank(a) - rank(z) || cost(a) - cost(z));
     b.buy = keep;
     b.borrow = all.filter(o => isBorrow(o) && fits(o));
     b.hidden = all.filter(o => !fits(o)).length;
@@ -301,7 +340,7 @@
       ? `<div class="more"><span>Also compare:</span>${b.more.map(m => `<a href="${esc(m.url)}" target="_blank" rel="noopener sponsored">${esc(m.v)}</a>`).join("")}</div>`
       : `<div class="stores"><span class="sl">Check today's price at:</span>${b.more.map(m => `<a href="${esc(m.url)}" target="_blank" rel="noopener sponsored">${esc(m.v)} <span aria-hidden="true">→</span></a>`).join("")}</div>`;
     const fix = b.done ? `<div class="isbnfix">${b.guessed ? "We matched this edition ourselves, so double-check it. " : ""}${b.isbn ? "Wrong book or edition? " : "No ISBN found. "}<button type="button" data-fix="${b.id}">${b.isbn ? "Change ISBN" : "Add ISBN"}</button><span data-fixbox="${b.id}"></span></div>` : "";
-    return `<article class="book" id="b${b.id}"><div class="cover">${b.cover ? `<img src="${esc(b.cover)}" alt="" loading="lazy" onerror="this.remove()">` : ""}${b.cover ? "" : initials}</div><div><h3>${esc(b.title || "Book " + b.isbn)}</h3><div class="meta">${meta}</div><div class="pills">${pills}</div>${b.note ? `<div class="note">${esc(b.note)}</div>` : ""}${best}${opts ? `<ul class="opts">${opts}</ul>` : ""}${more}${borrow}${fix}</div></article>`;
+    return `<article class="book" id="b${b.id}"><div class="cover">${b.cover ? `<img src="${esc(b.cover)}" alt="" loading="lazy" onerror="this.remove()">` : ""}${b.cover ? "" : initials}</div><div><h3>${esc(b.title || "Book " + b.isbn)}</h3><div class="meta">${meta}</div><div class="pills">${pills}</div>${b.note ? `<div class="note">${esc(b.note)}</div>` : ""}${best}${opts ? `<ul class="opts">${opts}</ul>` : ""}${b.searching ? `<div class="hunt" role="status">Searching more stores…</div>` : ""}${more}${borrow}${fix}</div></article>`;
   }
 
   function renderAll(courses) {
@@ -376,7 +415,7 @@
       books.forEach(b => { let g = groups.find(x => x.name === (b.course || "")); if (!g) groups.push(g = { name: b.course || "", books: [] }); g.books.push(b); });
       renderAll(groups);
       $("results").scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
-      await Promise.all(books.map(b => enrich(b).then(rerender)));
+      await Promise.all(books.map(lookUp));
       summary(); save();
     } catch (e) {
       loading(false);
@@ -391,7 +430,7 @@
     books.push(b);
     $("list").insertAdjacentHTML("beforeend", card(b));
     $("b" + b.id).classList.add("in");
-    await enrich(b); rerender(b); save();
+    await lookUp(b); save();
   }
 
   // ---------- events ----------
@@ -504,7 +543,7 @@
         $("back").hidden = true; $("results").hidden = false;
         renderAll(groups);
         $("results").scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
-        Promise.all(books.map(b => enrich(b).then(rerender))).then(() => { summary(); save(); });
+        Promise.all(books.map(lookUp)).then(() => { summary(); save(); });
       });
     }
   } catch {}
@@ -520,7 +559,7 @@
       if (!validIsbn(inp.value)) { inp.style.borderColor = "var(--acc)"; return; }
       const b = books.find(x => x.id == id);
       Object.assign(b, { isbn: to13(inp.value), title: "", authors: "", cover: "", guessed: false, done: false, opts: [], best: null });
-      rerender(b); await enrich(b); rerender(b); save();
+      rerender(b); await lookUp(b); save();
     });
   });
   $("sample").addEventListener("click", () => {
