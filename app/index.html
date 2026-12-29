@@ -119,6 +119,9 @@ footer{padding:24px 0;font-size:14px;color:var(--muted);text-align:center;border
 .fmt button{border:0;background:transparent;color:var(--ink);font:inherit;font-weight:700;font-size:14px;padding:8px 14px;border-radius:999px;cursor:pointer}
 .fmt button[aria-checked=true]{background:var(--card);box-shadow:0 1px 4px rgba(60,35,20,.15);color:var(--acc-ink)}
 @media (max-width:520px){.fmt{width:100%;display:grid;grid-template-columns:auto 1fr 1fr 1fr;padding:4px 4px 4px 12px}.fmt button{padding:8px 4px;font-size:13px;white-space:nowrap}}
+.hunt{margin-top:10px;font-size:14px;color:var(--muted);animation:hunt 1.4s ease-in-out infinite}
+@keyframes hunt{50%{opacity:.45}}
+@media (prefers-reduced-motion:reduce){.hunt{animation:none}}
 .borrow{margin-top:10px;border-top:1px dashed var(--line);padding-top:8px}
 .borrow summary{cursor:pointer;font-size:14px;font-weight:700;color:var(--muted)}
 .borrow summary span{font-weight:400}

@@ -15,3 +15,9 @@ ALLOWED_ORIGINS = "https://garrettjohnston282.github.io"
 name = "AI_LIMIT"
 namespace_id = "1002"
 simple = { limit = 8, period = 60 }
+
+# Wider web price searches, per visitor per minute (one per book)
+[[ratelimits]]
+name = "DEEP_LIMIT"
+namespace_id = "1003"
+simple = { limit = 25, period = 60 }
